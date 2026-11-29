@@ -118,9 +118,10 @@ struct Rig {
     int map = 0, panel = 1, hud = 2;
 
     /* own_panel: the panel on its own scene id, falling back to the HUD's,
-     * as cluster-render's main sets it. */
+     * as cluster-render's main sets it. start: the remembered ceiling the
+     * cap starts at (0: budget). */
     explicit Rig(uint64_t budget = 0, CompositorLimits lim = CompositorLimits(), bool share_hud = false,
-                 bool own_panel = false)
+                 bool own_panel = false, uint64_t start = 0)
     {
         TargetSpec m;
         m.name = "map"; m.slot = 0x100; m.scene_id = 0x010004f0; m.width = W; m.height = H; m.linger_ms = 2000;
@@ -139,6 +140,7 @@ struct Rig {
         GovernorConfig gc;
         gc.max_bps = budget;
         gc.floor_bps = budget / 3;
+        gc.start_bps = start;
         comp = new Compositor(&gpu, &slots, gc, 250, lim);
         slots.set_scenes(comp);
         std::string err;
@@ -1010,6 +1012,34 @@ static void refusals_lower_the_cap()
     motion(20000);
     ok("flushes refused for 20 s: evidence while the writes are tried, two steps down past the cooldown",
        r.comp->governor().cap() == 5000u * 1024 && r.g("map") == g);
+}
+
+/* A run starting at a remembered ceiling below upload_kb_per_s writes at
+ * that ceiling from the first frame. */
+static void remembered_ceiling_paces()
+{
+    const uint64_t max = 6000 * 1024, start = 2000 * 1024;
+    Rig r(max, CompositorLimits(), false, false, start);
+    std::string err;
+    VideoParams vp;
+    const uint32_t id = r.comp->add_video(1, r.map, params(Klass::Content, R(0, 0, W, H)), vp, r.now, &err);
+    VideoLayer *vl = static_cast<VideoLayer *>(r.comp->layer(1, id));
+    int seed = 0;
+    auto motion = [&](int64_t ms) {
+        for (int64_t t = 0; t < ms; t += 33) {
+            const std::vector<uint8_t> f = frame(++seed);
+            vl->offer(f.data(), r.now);
+            r.run(33, 11);
+        }
+    };
+    motion(2000);
+    r.slots.on_shown(0x010004f0, r.now);
+    FakeGraph *g = r.g("map");
+    const uint64_t b0 = g->flushed_bytes;
+    motion(10000);
+    const uint64_t wrote = g->flushed_bytes - b0, atlas = (uint64_t)W * AH;
+    ok("a remembered ceiling of 2000 KB/s: 10 s of motion writes within it, not at upload_kb_per_s",
+       r.comp->governor().cap() == start && wrote <= start * 10 + start / 4 + atlas && wrote >= start * 10 - atlas);
 }
 
 static const char *const kFill = "#version 100\nprecision mediump float;\nuniform vec4 u_color;\n"
@@ -3928,6 +3958,7 @@ int main()
     hold_within_budget();
     held_videos_together();
     refusals_lower_the_cap();
+    remembered_ceiling_paces();
     stack_and_lifecycle();
     warm_scene();
     warm_scene_charged();

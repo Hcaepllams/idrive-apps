@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+A drive that starts at an upload ceiling remembered from earlier drives writes within that ceiling from the first frame, which keeps the cluster from dropping the map every minute or so.
+
 ## 0.8.15
 
 The cluster renderer uses less CPU and memory while drawing and idling, writes logs without stalling frames, and installs a smaller package.
