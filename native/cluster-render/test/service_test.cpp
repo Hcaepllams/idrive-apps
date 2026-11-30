@@ -62,7 +62,7 @@
  * long after the last mapping leaving every app connected (loss_guard).
  * Shader pacing: a burst of new shaders at once, then one every
  * shader_pace_ms, again after the display service came back, an app with a
- * burst's worth as without pacing, a shown mesh's new parts and an exclusive
+ * burst's worth as without pacing, a parked target holding nothing back, a shown mesh's new parts and an exclusive
  * layer waiting their turns, the exclusive one suspending nothing until
  * shown, shared ones and pacing 0 at once (shader_pacing). */
 #include <fcntl.h>
@@ -922,6 +922,32 @@ static void shader_pacing()
         }
         r.pump(1000);
         ok("pacing: 60 layers sharing one shader: all shown at once", shown(ec) == 60);
+    }
+    {
+        /* A target the KOMBI parks behind the stock HMI's content holds
+         * nothing back: another app's new shaders still go. */
+        Rig r;
+        r.port.stock_map(0x203, 0x01000401);
+        cr::Client p("theme", r.path), c("cluster", r.path);
+        Events ep, ec;
+        ep.wire(p);
+        ec.wire(c);
+        r.clients = {&p, &c};
+        r.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "panel";
+        lo.contend = true;
+        for (int i = 0; i < 16; i++)
+            p.effect(lo, cr::EffectOptions{fs(600 + i), "", 0});
+        r.pump(4000);
+        cr::LayerOptions mo;
+        mo.target = "map";
+        mo.contend = true;
+        for (int i = 0; i < 8; i++)
+            c.effect(mo, cr::EffectOptions{fs(700 + i), "", 0});
+        r.pump(1500);
+        ok("pacing: a parked target holds nothing back: another app's new shaders show",
+           r.svc->slots().status(1).state == TargetState::Parked && shown(ec) == 8);
     }
     {
         /* An app with a burst of shaders of its own shows as without pacing. */

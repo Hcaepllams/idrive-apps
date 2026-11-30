@@ -762,8 +762,8 @@ private:
         /* The occlusion walk's layers above the lowest video, by draw
          * order: kept to save allocating it each tick. */
         std::vector<std::pair<int32_t, uint32_t>> walk;
-        /* New shaders attached since the target was last shown (shader
-         * pacing): the display gets them as one whole when it subscribes. */
+        /* New shaders sent into it while the display fetches its scene
+         * (shader pacing): it gets them as one whole when it subscribes. */
         size_t unshown_fx = 0;
     };
     struct VideoSpec {
@@ -1041,6 +1041,7 @@ private:
     std::map<int, size_t> fx_hash_;
     std::set<size_t> fx_sent_;   /* the shaders the display has had */
     double fx_tokens_ = 1;       /* new shaders that may go now */
+    size_t fx_unshown_ = 0;      /* sent into targets being fetched: held from the burst */
     int64_t fx_refill_ms_ = -1;
     bool fx_waiting_ = false;
     /* e's new shaders may go now, taking their turn; false: it waits. */

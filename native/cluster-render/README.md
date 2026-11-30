@@ -363,14 +363,15 @@ of dozens of pieces, each with a shader of its own, or every scene mapped
 again after a restart) add up to one long pass. cluster-render therefore
 lets up to `shader_burst` (16) new shaders reach it at once, then one every
 `shader_pace_ms` (125 ms) across targets: an app with up to a burst of
-shaders shows as before, and a layer or mesh part bringing one past that
-waits its turn (`a new shader waits its turn on the display`). A layer whose
-shaders the KOMBI already has goes at once, and a target it does not show
-yet takes at most a burst. When the display service goes away the scenes go
-too, and they are published again the same way. `shader_pace_ms = 0`: no
-pacing. Nothing is refused: pacing only spreads new shaders out. A single
-shader too costly to compile or draw is left to the loss guard, which counts
-a layer's paced arrival as its app's change.
+shaders of its own shows at once, and a layer or mesh part bringing one past
+that waits its turn (`a new shader waits its turn on the display`). A layer
+whose shaders the KOMBI already has goes at once, and what goes into a
+target the KOMBI is still fetching counts against the burst until it has it.
+When the display service goes away the scenes go too, and they are published
+again the same way. `shader_pace_ms = 0`: no pacing. Nothing is refused:
+pacing only spreads new shaders out. A single shader too costly to compile
+or draw is left to the loss guard, which counts a layer's paced arrival as
+its app's change.
 
 ### Loss guard
 
