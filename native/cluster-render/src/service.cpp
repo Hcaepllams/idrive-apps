@@ -55,6 +55,9 @@ Service::Service(Gpu *gpu, Port *port, const ServiceConfig &cfg) : cfg_(cfg), sl
      * paced. */
     Compositor *comp = comp_.get();
     SlotManager *slots = &slots_;
+    comp_->on_admitted = [server](uint64_t owner, int target, int64_t now_ms) {
+        server->admitted(owner, target, now_ms);
+    };
     slots_.on_display = [server, comp, slots](bool up, int64_t now_ms) {
         server->on_display(up, now_ms);
         if (!up && comp->paces_shaders()) {

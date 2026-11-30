@@ -72,6 +72,9 @@ public:
     void tick(int64_t now_ms);
     /* Milliseconds until tick() has work; -1: none. */
     int64_t wake_in_ms(int64_t now_ms) const;
+    /* A layer of the client owner that waited for its shaders' turn is on
+     * target now (Compositor::on_admitted). */
+    void admitted(uint64_t owner, int target, int64_t now_ms);
     /* CLOCK_BOOTTIME in ms (-1: none); host tests set their own. */
     std::function<int64_t()> boot_clock;
 

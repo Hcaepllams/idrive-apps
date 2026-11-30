@@ -649,6 +649,14 @@ void Server::note(Client &c, int target, int64_t now_ms)
     c.events[target] = now_ms;
 }
 
+void Server::admitted(uint64_t owner, int target, int64_t now_ms)
+{
+    if (guard_.on())
+        for (Client &c : clients_)
+            if (c.id == owner)
+                note(c, target, now_ms);
+}
+
 bool Server::park_if_held(Client &c)
 {
     if (!guard_.on())
@@ -883,9 +891,11 @@ bool Server::turn_ready(int64_t *last_mapping) const
         if (c.closing || c.parked || !c.greeted || app_key(c) != turn_)
             continue;
         std::string why;
-        for (const auto &kv : c.refs)
-            if (comp_->layer(c.id, kv.second) && comp_->state(kv.second, &why) == LayerState::Stalled)
+        for (const auto &kv : c.refs) {
+            const LayerState st = comp_->layer(c.id, kv.second) ? comp_->state(kv.second, &why) : LayerState::Hidden;
+            if (st == LayerState::Stalled || (st == LayerState::Waiting && why == Compositor::kShaderWaitReason))
                 return false;
+        }
         for (int t : targets_drawn(c)) {
             const TargetState st = slots_->status(t).state;
             if (st == TargetState::Loading || (slots_->wanted(t) && st != TargetState::Shown))

@@ -61,8 +61,9 @@
  * the loss, and one ending a quarantine; a drop
  * long after the last mapping leaving every app connected (loss_guard).
  * Shader pacing: new shaders one every shader_pace_ms, again after the
- * display service came back, shared ones and pacing 0 at once
- * (shader_pacing). */
+ * display service came back, a shown mesh's new parts and an exclusive
+ * layer waiting their turns, the exclusive one suspending nothing until
+ * shown, shared ones and pacing 0 at once (shader_pacing). */
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -860,8 +861,8 @@ static int shown(const Events &e)
 static void shader_pacing()
 {
     const auto fs = [](int i) {
-        return "#version 100\nprecision mediump float;\nvoid main(){gl_FragColor=vec4(" + std::to_string(i % 97) +
-               ".0/97.0,0.2,0.3,1.0);}";
+        return "#version 100\nprecision mediump float;\nvoid main(){gl_FragColor=vec4(" + std::to_string(i) +
+               ".0/1000.0,0.2,0.3,1.0);}";
     };
     {
         Rig r;
@@ -919,6 +920,56 @@ static void shader_pacing()
         }
         r.pump(1000);
         ok("pacing: 60 layers sharing one shader: all shown at once", shown(ec) == 60);
+    }
+    {
+        /* A mesh on the display given parts with new shaders: it waits whole
+         * for their turns, then shows them. An exclusive layer waiting for
+         * its turn blanks nothing below it. */
+        Rig r;
+        cr::Client c("mesh", r.path), w("waze", r.path);
+        Events ec, ew;
+        ec.wire(c);
+        ew.wire(w);
+        r.clients = {&c, &w};
+        r.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "panel";
+        lo.contend = true;
+        lo.z = 1;
+        const uint32_t below = w.effect(lo, cr::EffectOptions{fs(1), "", 0});
+        r.pump(1500);
+        cr::LayerOptions ml = lo;
+        ml.z = 2;
+        ml.w = 400;
+        ml.h = 300;
+        cr::MeshOptions mo;
+        mo.cz = 6;
+        const uint32_t box = c.mesh(ml, mo);
+        r.pump(500);
+        cr::PartOptions po;
+        po.vs = "#version 100\nattribute vec3 a_position;\nuniform mat4 u_mvp;\nvoid main(){gl_Position=u_mvp*vec4(a_position,1.0);}";
+        for (int k = 1; k <= 5; k++) {
+            po.fs = fs(100 + k);
+            c.part(box, (uint32_t)k, po);
+            c.geometry(box, (uint32_t)k, cube());
+        }
+        r.pump(100);
+        ok("pacing: a shown mesh given 5 parts with new shaders waits for their turns",
+           ec.layer[box] == "waiting" && has(r.svc->server().status_text(r.now), Compositor::kShaderWaitReason));
+        r.pump(2000);
+        ok("  then shown", ec.layer[box] == "shown");
+        for (int i = 0; i < 20; i++)
+            c.effect(lo, cr::EffectOptions{fs(200 + i), "", 0});
+        cr::LayerOptions ex = lo;
+        ex.z = 50;
+        ex.exclusive = true;
+        const uint32_t top = c.effect(ex, cr::EffectOptions{fs(300), "", 0});
+        r.pump(500);
+        ok("  an exclusive layer waiting its turn suspends nothing below it",
+           ec.layer[top] == "waiting" && ew.layer[below] == "shown");
+        r.pump(5000);
+        ok("  shown at its turn, then the layers below wait under it",
+           ec.layer[top] == "shown" && ew.layer[below] == "suspended");
     }
     {
         Rig r;

@@ -118,7 +118,7 @@ bool crs::service_config(const cld::Config &cfg, int generation, ServiceConfig *
         *err = "shader_pace_ms (0-2000) out of range";
         return false;
     }
-    sc.shader_pace_ms = (int)shader_pace;
+    sc.shader_pace_ms = generation == 8 ? 0 : (int)shader_pace;   /* the iDrive 7 KOMBI's (README.md) */
     sc.loss_guard.window_ms = guard_window;
     sc.loss_guard.strikes = (int)guard_strikes;
     sc.loss_guard.span_ms = guard_span;

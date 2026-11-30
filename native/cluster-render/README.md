@@ -361,13 +361,14 @@ not had since its display service came up is compiled inside one pass, and
 compiled shaders stay until it restarts. Many new shaders at once (a theme
 of dozens of pieces, each with a shader of its own, or every scene mapped
 again after a restart) add up to one long pass. cluster-render therefore
-attaches a layer that brings a new shader at most one new shader every
-`shader_pace_ms` (125 ms) across targets; the layer waits until then (`a
-new shader waits its turn on the display`), and a shader the KOMBI already
-has goes at once. When the display service goes away the scenes go too,
-and they are published again with their new shaders paced. `0`: no
-pacing. A single shader that is too costly to compile or draw is not
-caught here: the loss guard keeps such an app off the display.
+lets new shaders reach it one every `shader_pace_ms` (125 ms), across
+targets, and only into a target it shows: a layer or mesh part that brings
+one waits until its turn (`a new shader waits its turn on the display`),
+while a layer whose shaders the KOMBI already has goes at once. When the
+display service goes away the scenes go too, and they are published again
+with their new shaders paced. `0`: no pacing. A single shader too costly
+to compile or draw is left to the loss guard, which counts a layer's
+paced arrival as its app's change.
 
 ### Loss guard
 

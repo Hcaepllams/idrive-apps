@@ -343,7 +343,10 @@ bool Compositor::shaders_go(const Entry &e)
     }
     if (fresh.empty())
         return true;
-    if (now_ms_ < fx_next_ms_)
+    /* The display compiles them when it renders the scene; it gets what
+     * was flushed before as one whole when it subscribes: they wait until
+     * the target is shown, and take their turns then. */
+    if (now_ms_ < fx_next_ms_ || slots_->status(e.layer->target()).state != TargetState::Shown)
         return false;
     fx_sent_.insert(fresh.begin(), fresh.end());
     fx_next_ms_ = now_ms_ + (int64_t)shader_pace_ms_ * (int64_t)fresh.size();
@@ -358,7 +361,7 @@ void Compositor::forget_shaders()
 
 void Compositor::admit_shaders()
 {
-    if (!fx_waiting_)
+    if (!fx_waiting_ || now_ms_ < fx_next_ms_)
         return;
     fx_waiting_ = false;
     for (auto &kv : layers_) {
@@ -371,13 +374,25 @@ void Compositor::admit_shaders()
             continue;
         }
         attach(e, t);
-        if (e.layer->attached())
+        if (e.layer->attached()) {
             apply_binds(e);
+            if (on_admitted)
+                on_admitted(e.owner, e.layer->target(), now_ms_);
+        }
     }
     for (auto &ck : canvases_)
-        for (auto &kv : ck.second.layers)
-            if (kv.second.fx_wait)
-                attach_in(kv.second, ck.second);
+        for (auto &kv : ck.second.layers) {
+            Entry &e = kv.second;
+            if (!e.fx_wait)
+                continue;
+            if (!ck.second.canvas->attached()) {
+                e.fx_wait = false;   /* attached when its canvas is */
+                continue;
+            }
+            attach_in(e, ck.second);
+            if (e.layer->attached() && on_admitted)
+                on_admitted(e.owner, e.layer->target(), now_ms_);
+        }
     mark_arrangement_dirty();
 }
 
@@ -479,6 +494,7 @@ uint32_t Compositor::add_image(uint64_t owner, int target, const LayerParams &lp
 uint32_t Compositor::add_effect(uint64_t owner, int target, const LayerParams &lp, const std::string &vs,
                                 const std::string &fs, uint32_t time_fps, int64_t now_ms, std::string *err)
 {
+    now_ms_ = std::max(now_ms_, now_ms);   /* its shaders' turn (shaders_go) */
     if (target < 0 || target >= (int)targets_.size()) {
         *err = "unknown target";
         return 0;
@@ -647,6 +663,18 @@ bool Compositor::add_part(uint64_t owner, uint32_t layer, uint32_t part, const s
         if (fx)
             drop_effect(fx);
         return false;
+    }
+    if (m->attached() && !shaders_go(*en)) {
+        /* A new shader on a mesh on the display: the mesh waits whole */
+        m->detach(false);
+        en->drawn = false;
+        en->order = -1;
+        en->fx_wait = fx_waiting_ = true;
+        if (in)
+            in->canvas->touch();
+        targets_[m->target()].dirty = true;
+        mark_arrangement_dirty();
+        return true;
     }
     touch(m);
     return true;
@@ -2104,7 +2132,7 @@ bool Compositor::arrangement_needed(int64_t now_ms) const
         if (p.klass != s.klass || p.z != s.z || p.others_fps != s.others_fps || p.visible != s.visible ||
             p.exclusive != s.exclusive || p.prewarm != s.prewarm || p.preload != s.preload ||
             p.contend != s.contend || p.guide_hold != s.guide_hold || p.yield != s.yield ||
-            l.ready(now_ms) != s.ready || l.on_display() != s.shown || !l.refusal().empty() != s.refused)
+            l.ready(now_ms) != s.ready || (l.on_display() && !e.fx_wait) != s.shown || !l.refusal().empty() != s.refused)
             return true;
         if (!e.binds.empty() && (assets_have(e) != s.have || assets_clean(e) != s.clean ||
                                  (asset_refused(e) != 0) != s.aref))
@@ -2116,6 +2144,7 @@ bool Compositor::arrangement_needed(int64_t now_ms) const
 void Compositor::arrange(int64_t now_ms)
 {
     now_ms_ = now_ms;
+    admit_shaders();
     if (!arrangement_needed(now_ms)) {
         for (Target &t : targets_)
             t.fade_ms = now_ms;
@@ -2155,7 +2184,7 @@ void Compositor::arrange(int64_t now_ms)
             s.guide_hold = p.guide_hold;
             s.yield = p.yield;
             s.ready = l.ready(now_ms);
-            s.shown = l.on_display();
+            s.shown = l.on_display() && !e.fx_wait;   /* waiting for its shaders: not on the display */
             s.refused = !l.refusal().empty();
             s.have = e.binds.empty() || assets_have(e);
             s.clean = e.binds.empty() || assets_clean(e);
@@ -2402,7 +2431,6 @@ void Compositor::fade(int ti, Target &t, int64_t now_ms)
 void Compositor::render(int64_t now_ms)
 {
     now_ms_ = now_ms;
-    admit_shaders();
     /* The HUD's share of the budget, while a target that writes from it is
      * asked for and has a layer: up to kSharePct of each refill, what it does
      * not spend going back at once. */
@@ -3331,12 +3359,12 @@ LayerState Compositor::state(uint32_t id, std::string *reason) const
         }
         if (!l.params.visible)
             return LayerState::Hidden;
+        if (!l.ready(now_ms_) || !assets_have(e))
+            return LayerState::Stalled;
         if (e.fx_wait) {
             *reason = kShaderWaitReason;
             return LayerState::Waiting;
         }
-        if (!l.ready(now_ms_) || !assets_have(e))
-            return LayerState::Stalled;
         if (e.drawn)
             return LayerState::Shown;
         if (in->canvas->attached() && !assets_clean(e)) {
@@ -3357,12 +3385,12 @@ LayerState Compositor::state(uint32_t id, std::string *reason) const
     }
     if (!l.params.visible)
         return LayerState::Hidden;
+    if (!l.ready(now_ms_) || !assets_have(e))
+        return LayerState::Stalled;
     if (e.fx_wait) {
         *reason = kShaderWaitReason;
         return LayerState::Waiting;
     }
-    if (!l.ready(now_ms_) || !assets_have(e))
-        return LayerState::Stalled;
     if (layers_wait(l.target())) {
         *reason = "scene";
         return LayerState::Waiting;
