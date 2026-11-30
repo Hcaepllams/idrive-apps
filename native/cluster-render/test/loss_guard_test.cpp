@@ -3,14 +3,12 @@
 /* Host test for the loss guard's decisions (loss_guard.h): a lone suspect
  * struck, quarantined at the second strike with the timings named; two
  * suspects no strike; while the apps come back one at a time only a
- * candidate (the app let in last, or one let in before its targets were
- * shown) struck, nobody when none is in the window or two are, the one
- * whose event came last (or let in latest) when two are a second time in a
- * row; suspects
- * past the window left out; strikes older than the span not counted and
- * expired; an absence of ignition_ms or more no strike, every strike
- * forgotten and every quarantine ended; a second gone() before back()
- * ignored; window or strikes 0: no guard. */
+ * candidate struck, nobody when none is in the window or two are, and the
+ * one whose event came last (or let in latest) when two are a second time
+ * in a row; suspects past the window left out; strikes older than the
+ * span not counted and expired; an absence of ignition_ms or more no
+ * strike, every strike forgotten and every quarantine ended; a second
+ * gone() before back() ignored; window or strikes 0: no guard. */
 #include <cstdio>
 #include <string>
 #include <vector>

@@ -361,29 +361,28 @@ layers are mapped again. The loss guard (`src/loss_guard.h`) keeps such an
 app off the display so the loop ends, while the other apps keep drawing:
 
 - **Suspects.** When the display service goes away, an app is a suspect
-  when, within `loss_guard_window_ms` (10 s) before it, a target it draws
-  on (a visible layer or a scene) was mapped (or fetched for a preload), or
-  it made a layer, asset, canvas or scene on a target asked for, or sent a
-  layer's first content. Every target is mapped again when the display service comes
-  back, so a loop always has suspects.
-- **Strikes.** The display service back within `loss_guard_ignition_ms`
-  (2 min) is a strike against a lone suspect. With two or more suspects no
-  one is struck.
+  when, within `loss_guard_window_ms` (10 s) before it, a target it draws on
+  (a visible layer or a scene) was mapped (or fetched for a preload), or it
+  made a layer, asset, canvas or scene on a target asked for, or sent a
+  layer's first content. Every target is mapped again when the display
+  service comes back, so a loop always has suspects.
+- **Strikes.** The display service back within `loss_guard_ignition_ms` (2
+  min) is a strike against a lone suspect. With two or more suspects no one
+  is struck.
 - **One at a time.** After a loss with any suspect, the apps come back one
   at a time: the first (fewest strikes, then the one connected first) keeps
-  its connection; every other app's connections close, so their layers
-  leave the scenes, and their reconnects are not answered until their
-  turn. The next app's turn comes once the one before has had its content
-  on the display (a visible layer shown, each target it wants shown, no
-  layer waiting for its first frame) longer than the window, or at the latest
-  after 30 s (20 s past the window when that is longer). A loss meanwhile
-  can strike only the app let in last, one let in before that which made
-  something within the window, or one whose turn ended before its content
-  was shown. Two of them in the window strike nobody; a second such loss in
-  a row strikes the one whose event came last before it (of two at once,
-  the one let in later), so the loop ends. A loss with no suspect
-  (the KOMBI restarting by itself) strikes nobody and leaves every app
-  connected.
+  its connection; every other app's connections close, so their layers leave
+  the scenes, and their reconnects are not answered until their turn. The
+  next app's turn comes once the one before has had its content on the
+  display (a visible layer or a scene shown, each target it wants shown, no
+  layer waiting for its first frame) longer than the window, or at the
+  latest after 30 s (20 s past the window when that is longer). A loss
+  meanwhile can strike only the app let in last, one let in before that
+  which made something within the window, or one whose turn ended before its
+  content was shown. Two of them in the window strike nobody; a second such
+  loss in a row strikes the one whose event came last before it (of two at
+  once, the one let in later), so the loop ends. A loss with no suspect (the
+  KOMBI restarting by itself) strikes nobody and leaves every app connected.
 - **Quarantine.** `loss_guard_strikes` (2) strikes within
   `loss_guard_span_ms` (10 min) quarantine the app until the next ignition
   cycle or service start: its connections close, and its reconnects get a
@@ -395,9 +394,9 @@ app off the display so the loop ends, while the other apps keep drawing:
   more, or the head unit asleep that long, forgets every strike, ends every
   quarantine and lets every app back at once. What came before a sleep is
   never a suspect.
-- Nothing is kept on disk. `loss_guard_window_ms = 0` or
-  `loss_guard_strikes = 0` turns the guard off. iDrive 8's DCSM never
-  reports going away, so the guard only acts on iDrive 7.
+- Nothing is kept on disk. `loss_guard_window_ms = 0` or `loss_guard_strikes
+  = 0` turns the guard off. iDrive 8's DCSM never reports going away, so the
+  guard only acts on iDrive 7.
 
 ### Identity and packaging
 

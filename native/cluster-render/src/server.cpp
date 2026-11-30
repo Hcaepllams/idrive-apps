@@ -37,7 +37,6 @@ int64_t boot_ms()
     return -1;
 }
 
-
 /* Non-blocking and close-on-exec, the portable way (the host tests run on
  * macOS). */
 void nonblocking(int fd)
@@ -628,22 +627,6 @@ namespace {
 const int64_t kTurnCapMs = 30000;
 
 }  // namespace
-
-std::vector<int> Server::targets_of(const Client &c) const
-{
-    std::vector<bool> on(slots_->targets().size(), false);
-    for (const auto &kv : c.refs) {
-        const Layer *l = comp_->layer(c.id, kv.second);
-        const int t = l ? l->target() : comp_->scene_target(kv.second);
-        if (t >= 0 && (size_t)t < on.size())
-            on[t] = true;
-    }
-    std::vector<int> out;
-    for (size_t t = 0; t < on.size(); t++)
-        if (on[t])
-            out.push_back((int)t);
-    return out;
-}
 
 std::vector<int> Server::targets_drawn(const Client &c) const
 {

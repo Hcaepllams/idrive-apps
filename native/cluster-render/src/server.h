@@ -174,8 +174,6 @@ private:
     bool apply(Layer *l, const cr::Json &j, std::string *err);
     /* The loss guard's name for c's app: its hello's, "?" for none. */
     static std::string app_key(const Client &c) { return c.app.empty() ? std::string("?") : c.app; }
-    /* The targets c has layers or scene content on. */
-    std::vector<int> targets_of(const Client &c) const;
     /* The targets c draws on: a visible layer or scene content there. */
     std::vector<int> targets_drawn(const Client &c) const;
     /* c made or showed something on target now. */

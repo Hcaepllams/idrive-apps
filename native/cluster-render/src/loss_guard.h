@@ -10,9 +10,10 @@
  * down again, taking the cluster and the HUD with it each time.
  *
  * - When the display service goes away (gone()), the server names the
- *   apps with an event within window_ms before it: a target they have
- *   content on mapped, or a layer, asset, canvas or scene made, or a
- *   layer's first content, on a target that is asked for (the suspects).
+ *   apps with an event within window_ms before it: a target they draw on
+ *   (a visible layer or a scene) mapped, or a layer, asset, canvas or
+ *   scene made, or a layer's first content, on a target that is asked for
+ *   (the suspects).
  * - When it comes back (back()) after less than ignition_ms, one suspect is
  *   struck. Two or more strike nobody: the server then lets the apps back
  *   one at a time (server.h), and a loss while it does so can only strike
