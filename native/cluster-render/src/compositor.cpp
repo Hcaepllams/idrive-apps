@@ -3282,7 +3282,7 @@ int64_t Compositor::wake_in_ms(int64_t now_ms) const
             best = w;
     };
     if (fx_waiting_ && fx_next_ms_ > now_ms)
-        at(fx_next_ms_ - now_ms);   /* else its target's state changing wakes the loop */
+        at(fx_next_ms_ - now_ms);   /* else the next pass admits it */
     for (const auto &kv : layers_)
         if (slots_->flushing(kv.second.layer->target()))
             at(kv.second.layer->wake_in_ms(now_ms));
