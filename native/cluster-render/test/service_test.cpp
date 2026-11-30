@@ -49,7 +49,11 @@
  * preload, end to end (preload). A layer's others_fps holding another
  * client's video and releasing it (others_fps). Render state and samplers
  * (render_state_and_samplers). Canvases (canvases_over_socket). Eased curves
- * and part hierarchies (motion_over_socket). */
+ * and part hierarchies (motion_over_socket). The loss guard on a KOMBI that
+ * restarts 2 s after it shows an app's heavy layer: the heavy app alone
+ * quarantined, on its own, beside another app on another target or on the
+ * same one, with the boot hold, and let back by an ignition cycle; a drop
+ * long after the last mapping leaving every app connected (loss_guard). */
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -524,6 +528,7 @@ static void kombi_restart(Rig &r)
 static void display_drops()
 {
     Rig r;
+    r.sc.loss_guard.window_ms = 0;   /* the loss guard: loss_guard() */
     hold_rig(r);
     cr::Client a("waze", r.path);
     Events ea;
@@ -566,6 +571,174 @@ static void display_drops()
     }
     ours = r.port.row(0x105, kGuide);
     ok("a service restart: the map and the hold shown", ea.target["map"] == "shown" && ours && ours->map_status == 1);
+}
+
+/* The loss guard. The heavy app's layers have z kHeavyZ: the fake KOMBI
+ * restarts kKombiMs after it shows one, and is away away_ms. */
+static const int32_t kHeavyZ = 77;
+static const int64_t kKombiMs = 2000;
+
+static bool heavy_shown(Rig &r)
+{
+    for (const Layer *l : r.svc->compositor().layers())
+        if (l->params.z == kHeavyZ && l->attached() &&
+            r.svc->slots().status(l->target()).state == TargetState::Shown)
+            return true;
+    return false;
+}
+
+static bool heavy_made(Rig &r)
+{
+    for (const Layer *l : r.svc->compositor().layers())
+        if (l->params.z == kHeavyZ)
+            return true;
+    return false;
+}
+
+/* Runs ms of the drive on the KOMBI above; the restarts it made. */
+static int drive(Rig &r, int64_t ms, int64_t away_ms = 9000)
+{
+    int losses = 0;
+    int64_t since = -1;
+    for (int64_t t = 0; t < ms; t += 50) {
+        r.pump(50);
+        if (!r.port.up || !heavy_shown(r)) {
+            since = -1;
+            continue;
+        }
+        if (since < 0)
+            since = r.now;
+        if (r.now - since < kKombiMs)
+            continue;
+        losses++;
+        since = -1;
+        r.port.watchdog();
+        r.port.set_up(false);
+        r.pump(away_ms, 50);
+        r.port.set_up(true);
+    }
+    return losses;
+}
+
+static uint32_t effect_on(cr::Client &c, const std::string &target, int32_t z)
+{
+    cr::LayerOptions lo;
+    lo.target = target;
+    lo.z = z;
+    lo.contend = true;
+    return c.effect(lo, cr::EffectOptions{"#version 100\nvoid main(){gl_FragColor=vec4(1.0);}", "", 0});
+}
+
+/* waze draws on map, heavy on heavy_target (map or panel), both started
+ * together, heavy connected first or second. */
+static void loss_guard_two_apps(const std::string &heavy_target, bool boot_hold, bool heavy_first = false)
+{
+    const std::string name = "two apps, heavy on " + heavy_target + (boot_hold ? ", boot hold" : "") +
+                             (heavy_first ? ", heavy first" : "") + ": ";
+    Rig r;
+    r.port.has_table = boot_hold;
+    cr::Client w("waze", r.path), h("heavy", r.path);
+    Events ew, eh;
+    ew.wire(w);
+    eh.wire(h);
+    std::vector<std::string> told;
+    h.on_quarantine = [&told](const std::string &why) { told.push_back(why); };
+    std::string waze_told;
+    w.on_quarantine = [&waze_told](const std::string &why) { waze_told += why; };
+    if (heavy_first)
+        r.clients = {&h, &w};
+    else
+        r.clients = {&w, &h};
+    r.pump(50);
+    effect_on(w, "map", 1);
+    effect_on(h, heavy_target, kHeavyZ);
+    const int losses = drive(r, 240000);
+    const std::string st = r.svc->server().status_text(r.now);
+    ok((name + "the loop ends after 3 losses (" + std::to_string(losses) + ")").c_str(), losses == 3);
+    ok((name + "heavy quarantined and told why; its layers gone").c_str(),
+       !told.empty() && h.quarantine == told.back() && has(told.back(), "the display service went away") &&
+           !heavy_made(r) && has(st, "loss guard: heavy quarantined until the next ignition cycle"));
+    ok((name + "waze never struck nor told; the map shown").c_str(),
+       waze_told.empty() && w.quarantine.empty() && !has(st, "loss guard: waze") && ew.target["map"] == "shown" &&
+           r.svc->slots().status(0).state == TargetState::Shown);
+    ok((name + "every app let back").c_str(), !has(st, "one at a time"));
+
+    /* An ignition cycle: heavy back. */
+    r.port.watchdog();
+    r.port.set_up(false);
+    r.pump(200000, 1000);
+    r.port.set_up(true);
+    r.pump(1500, 50);
+    ok((name + "an ignition cycle lets heavy back").c_str(),
+       h.quarantine.empty() && heavy_made(r) && !has(r.svc->server().status_text(r.now), "loss guard: heavy"));
+}
+
+static void loss_guard()
+{
+    loss_guard_two_apps("panel", false);
+    loss_guard_two_apps("map", false);
+    loss_guard_two_apps("panel", true);
+    loss_guard_two_apps("map", false, true);
+
+    {
+        Rig r;
+        cr::Client h("heavy", r.path);
+        r.clients = {&h};
+        r.pump(50);
+        effect_on(h, "panel", kHeavyZ);
+        const int losses = drive(r, 120000);
+        ok("one heavy app: quarantined after 2 losses", losses == 2 && !h.quarantine.empty() && !heavy_made(r));
+        /* Its reconnects stay parked: nothing reaches the display. */
+        {
+            cr::Client h2("heavy", r.path);
+            r.clients = {&h, &h2};
+            effect_on(h2, "panel", kHeavyZ);
+            r.pump(1000);
+            ok("  a second connection of it: parked, told, nothing made", !h2.quarantine.empty() && !heavy_made(r));
+            r.clients = {&h};
+        }
+        r.pump(100);
+    }
+    {
+        /* A drop long after the last mapping: nobody suspected, nothing
+         * changes. */
+        Rig r;
+        cr::Client w("waze", r.path);
+        Events ew;
+        ew.wire(w);
+        r.clients = {&w};
+        r.pump(50);
+        effect_on(w, "map", 1);
+        r.pump(15000);
+        const int ready = ew.ready;
+        uint64_t log_seq = 0;
+        std::vector<std::string> lines;
+        cld::log_lines_since(&log_seq, &lines);
+        lines.clear();
+        r.port.watchdog();
+        r.port.set_up(false);
+        r.pump(9000, 50);
+        r.port.set_up(true);
+        r.pump(3000);
+        cld::log_lines_since(&log_seq, &lines);
+        bool guard = false;
+        for (const std::string &l : lines)
+            guard = guard || l.find("loss guard") != std::string::npos;
+        ok("a drop 15 s after the mapping: no strike, the app kept connected, the map shown again",
+           !guard && ew.ready == ready && ew.target["map"] == "shown");
+    }
+    {
+        /* Off: the loop goes on. */
+        Rig r;
+        r.sc.loss_guard.window_ms = 0;
+        r.start();
+        cr::Client h("heavy", r.path);
+        r.clients = {&h};
+        r.pump(50);
+        effect_on(h, "panel", kHeavyZ);
+        const int losses = drive(r, 60000);
+        ok("loss_guard_window_ms 0: no guard, the loop goes on", losses >= 4 && h.quarantine.empty() && heavy_made(r));
+    }
 }
 
 /* A service that answers the hello as told and keeps what the client
@@ -4583,6 +4756,7 @@ int main()
     guide_hold_choice();
     hud_yield_choice();
     display_drops();
+    loss_guard();
     repeats();
     fresh_frames();
     fresh_frames_give_way();

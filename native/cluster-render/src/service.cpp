@@ -47,6 +47,9 @@ Service::Service(Gpu *gpu, Port *port, const ServiceConfig &cfg) : cfg_(cfg), sl
     server_->ceiling_text = [memory]() { return memory->status_text(); };
     server_->set_scene_files(cfg_.scene_files);
     server_->set_drop_ins(cfg_.drop_ins);
+    server_->set_loss_guard(cfg_.loss_guard);
+    Server *server = server_.get();
+    slots_.on_display = [server](bool up, int64_t now_ms) { server->on_display(up, now_ms); };
 #ifdef __GLIBC__
     release_memory = [] { malloc_trim(0); };
 #endif
@@ -85,7 +88,7 @@ int Service::timeout_ms(int64_t now_ms) const
     int64_t t = active ? 1000 / std::max(1, cfg_.fps) : at_rest() ? kRestMs : 250;
     if (released_ms_ >= 0)
         t = std::min(t, std::max<int64_t>(1, released_ms_ + kTrimMs - now_ms));
-    for (int64_t w : {comp_->wake_in_ms(now_ms), slots_.wake_in_ms(now_ms)})
+    for (int64_t w : {comp_->wake_in_ms(now_ms), slots_.wake_in_ms(now_ms), server_->wake_in_ms(now_ms)})
         if (w > 0 && w < t)
             t = w;
     return (int)t;
@@ -97,6 +100,7 @@ void Service::after_poll(const std::vector<pollfd> &fds, size_t first, int64_t n
     comp_->arrange(now_ms);
     slots_.follow(now_ms);
     slots_.tick(now_ms);
+    server_->tick(now_ms);
     comp_->render(now_ms);
     server_->report(now_ms);
     if (second_ms_ < 0)

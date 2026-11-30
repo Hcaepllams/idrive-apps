@@ -42,6 +42,10 @@ public:
     std::vector<SlotInfo> table;           /* one row per mapping, oldest first */
 
     bool available() const override { return up; }
+    /* Like the KOMBI's (Dcsm2Port): the first request after the display
+     * service comes back waits for a slot table (the boot hold). */
+    bool has_table = false;
+    bool slot_table() const override { return has_table; }
     void request(const TargetSpec &t) override
     {
         requests++;

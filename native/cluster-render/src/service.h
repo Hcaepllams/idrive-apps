@@ -59,6 +59,8 @@ struct ServiceConfig {
     /* The TCP tables the send queue is read from (link_trace.h); empty:
      * not read. */
     std::vector<std::string> tcp_tables;
+    /* The loss guard (loss_guard.h). */
+    LossGuardConfig loss_guard;
 };
 
 class Service {

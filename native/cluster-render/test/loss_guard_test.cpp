@@ -1,0 +1,131 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 Robert Nisipeanu */
+/* Host test for the loss guard's decisions (loss_guard.h): a lone suspect
+ * struck, quarantined at the second strike with the timings named; two
+ * suspects no strike; while the apps come back one at a time only the app
+ * let in last struck, and nobody when it is not in the window; suspects
+ * past the window left out; strikes older than the span not counted and
+ * expired; an absence of ignition_ms or more no strike, every strike
+ * forgotten and every quarantine ended; a second gone() before back()
+ * ignored; window or strikes 0: no guard. */
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "../src/loss_guard.h"
+
+using namespace crs;
+
+static int failures;
+
+static void ok(const char *name, bool cond)
+{
+    std::printf("%-4s %s\n", cond ? "ok" : "FAIL", name);
+    if (!cond) failures++;
+}
+
+static LossGuard::Suspect sus(const std::string &app, int64_t after, const std::string &what = "the mapping of map")
+{
+    LossGuard::Suspect s;
+    s.app = app;
+    s.after_ms = after;
+    s.what = what;
+    return s;
+}
+
+/* One loss at at_ms with suspects, back after away_ms. */
+static LossGuard::Verdict loss(LossGuard &g, const std::vector<LossGuard::Suspect> &s, int64_t at_ms,
+                               int64_t away_ms = 9000, const std::string &turn = "")
+{
+    g.gone(s, turn, at_ms);
+    return g.back(away_ms);
+}
+
+int main()
+{
+    {
+        LossGuard g;
+        LossGuard::Verdict v = loss(g, {sus("heavy", 2100)}, 1000000);
+        ok("a lone suspect: struck, not quarantined", g.strikes("heavy", 1000000) == 1 && !g.quarantined("heavy") &&
+                                                          v.suspected && v.quarantined.empty() && !v.ignition);
+        ok("  the status names it",
+           g.status_text().find("heavy: 1 strike of 2, the last 2100 ms after the mapping of map") !=
+               std::string::npos);
+        v = loss(g, {sus("heavy", 800, "a change on panel")}, 1020000);
+        ok("a second within the span: quarantined, told why with both timings",
+           g.quarantined("heavy") && v.quarantined.size() == 1 && v.quarantined[0] == "heavy" &&
+               g.why("heavy") == "the display service went away 2100 ms after the mapping of map and 800 ms after a "
+                                 "change on panel within 20 s");
+        const uint64_t gen = g.generation();
+        v = loss(g, {sus("heavy", 100)}, 1040000);
+        ok("a quarantined app: no further strike", v.quarantined.empty() && g.generation() == gen);
+        ok("  never another app's quarantine", !g.quarantined("waze"));
+    }
+    {
+        LossGuard g;
+        LossGuard::Verdict v = loss(g, {sus("heavy", 2000), sus("waze", 2000)}, 1000000);
+        ok("two suspects: no strike, suspected (the apps let back one at a time)",
+           v.suspected && g.strikes("heavy", 1000000) == 0 && g.strikes("waze", 1000000) == 0);
+        v = loss(g, {sus("heavy", 2000), sus("waze", 2500)}, 1030000, 9000, "heavy");
+        ok("one at a time: only the app let in last struck",
+           g.strikes("heavy", 1030000) == 1 && g.strikes("waze", 1030000) == 0);
+        v = loss(g, {sus("waze", 2000)}, 1060000, 9000, "heavy");
+        ok("one at a time, the app let in last not in the window: no strike",
+           g.strikes("heavy", 1060000) == 1 && g.strikes("waze", 1060000) == 0 && v.suspected);
+        v = loss(g, {sus("heavy", 1500)}, 1090000, 9000, "heavy");
+        ok("its second: quarantined, waze never", g.quarantined("heavy") && !g.quarantined("waze"));
+    }
+    {
+        LossGuard g;
+        LossGuard::Verdict v = loss(g, {sus("heavy", 10001)}, 1000000);
+        ok("a suspect past the window: left out", !v.suspected && g.strikes("heavy", 1000000) == 0);
+        v = loss(g, {}, 1010000);
+        ok("no suspect: nothing", !v.suspected && g.status_text().empty());
+    }
+    {
+        LossGuard g;
+        loss(g, {sus("heavy", 2000)}, 1000000);
+        loss(g, {sus("heavy", 2000)}, 1000000 + 600001);
+        ok("strikes more than the span apart: never quarantined", !g.quarantined("heavy") &&
+                                                                      g.strikes("heavy", 1000000 + 600001) == 1);
+        g.expire(1000000 + 600001 + 600001);
+        ok("a strike past the span: expired", g.status_text().empty());
+    }
+    {
+        LossGuard g;
+        loss(g, {sus("heavy", 2000)}, 1000000);
+        LossGuard::Verdict v = loss(g, {sus("heavy", 2000)}, 1020000, 180000);
+        ok("an absence of ignition_ms: an ignition cycle, no strike, every strike forgotten",
+           v.ignition && !v.suspected && g.strikes("heavy", 1020000) == 0 && !g.quarantined("heavy"));
+        loss(g, {sus("heavy", 2000)}, 2000000);
+        loss(g, {sus("heavy", 2000)}, 2020000);
+        ok("quarantined again", g.quarantined("heavy"));
+        v = loss(g, {}, 3000000, 179999);
+        ok("away just under ignition_ms: still quarantined", g.quarantined("heavy") && !v.ignition);
+        v = loss(g, {}, 4000000, 3600000);
+        ok("an ignition cycle ends the quarantine",
+           v.ignition && !g.quarantined("heavy") && v.released.size() == 1 && v.released[0] == "heavy");
+    }
+    {
+        LossGuard g;
+        g.gone({sus("heavy", 2000)}, "", 1000000);
+        g.gone({sus("waze", 100)}, "", 1001000);
+        LossGuard::Verdict v = g.back(9000);
+        ok("a second gone() before back(): ignored", g.strikes("heavy", 1000000) == 1 && g.strikes("waze", 1000000) == 0);
+        v = g.back(9000);
+        ok("back() with no gone(): nothing", !v.suspected && !v.ignition);
+    }
+    {
+        LossGuardConfig c;
+        c.window_ms = 0;
+        LossGuard g(c);
+        LossGuard::Verdict v = loss(g, {sus("heavy", 0)}, 1000000);
+        loss(g, {sus("heavy", 0)}, 1010000);
+        ok("window 0: no guard", !g.on() && !v.suspected && !g.quarantined("heavy"));
+        LossGuardConfig d;
+        d.strikes = 0;
+        ok("strikes 0: no guard", !LossGuard(d).on());
+    }
+    std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);
+    return failures ? 1 : 0;
+}

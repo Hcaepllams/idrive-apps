@@ -105,6 +105,18 @@ bool crs::service_config(const cld::Config &cfg, int generation, ServiceConfig *
     sc.budget.max_bps = (uint64_t)max_kb * 1024;
     sc.budget.floor_bps = (uint64_t)floor_kb * 1024;
     sc.budget.step_bps = (uint64_t)step_kb * 1024;
+    const long guard_window = cfg.num("loss_guard_window_ms"), guard_strikes = cfg.num("loss_guard_strikes"),
+               guard_span = cfg.num("loss_guard_span_ms"), guard_ignition = cfg.num("loss_guard_ignition_ms");
+    if (guard_window < 0 || guard_window > 60000 || guard_strikes < 0 || guard_strikes > 10 || guard_span < 1000 ||
+        guard_span > 86400000 || guard_ignition < 1000 || guard_ignition > 86400000) {
+        *err = "loss_guard_window_ms (0-60000), loss_guard_strikes (0-10), loss_guard_span_ms (1000-86400000) or "
+               "loss_guard_ignition_ms (1000-86400000) out of range";
+        return false;
+    }
+    sc.loss_guard.window_ms = guard_window;
+    sc.loss_guard.strikes = (int)guard_strikes;
+    sc.loss_guard.span_ms = guard_span;
+    sc.loss_guard.ignition_ms = guard_ignition;
     sc.slow_flush_ms = (int)cfg.num("slow_flush_ms");
     sc.upload_burst_ms = (int)cfg.num("upload_burst_ms");
     sc.fps = (int)cfg.num("fps");

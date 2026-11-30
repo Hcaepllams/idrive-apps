@@ -577,6 +577,16 @@ public:
     /* True when the target is requested (Acquiring, Parked, Shown,
      * Lingering): its layers are staged and flushed. */
     bool requested(int target) const { return t_[target].requested; }
+    /* A layer or scene content wants the target (want()). */
+    bool wanted(int target) const { return t_[target].wanted; }
+    /* The target's last mapping event (our request of it, or the display's
+     * first showing after that, as on_availability logs it) or fetch of its
+     * scene for a preload; kNoMapping: none. */
+    int64_t mapping_ms(int target) const { return std::max(t_[target].mapped_ms, t_[target].load_ms); }
+    /* The display service came back less than kSettleMs ago, or the boot
+     * hold waits for the stock HMI's content (as of the last tick()): no
+     * target is asked for. */
+    bool settling() const { return settling_; }
     /* Its scene is fetched, or being fetched, with no map (Loading,
      * Loaded, or Waiting to be mapped): its layers are staged and flushed. */
     bool loaded(int target) const { return t_[target].loaded; }
@@ -630,6 +640,11 @@ public:
     /* The upload cap and ceiling for incident lines ("cap 5000 ceiling
      * 5500"). Unset: left out. */
     std::function<std::string()> budget_text;
+    /* The display service going away (up false) or coming back (true),
+     * called before anything of it is taken down, so the targets' requests
+     * and mapping events are still as they were (the loss guard,
+     * loss_guard.h). Unset: none. */
+    std::function<void(bool up, int64_t now_ms)> on_display;
     /* The unit reconnects its RAMSES framework: a participant session the display no longer serves (one it kept
      * over a restart of this side, or one whose fetches it stopped completing). Called at every kReconnectAfter-th
      * recovery in a row of a target whose renderer never subscribes, or of a stalled fetch (above), at most once per
@@ -648,6 +663,7 @@ private:
         /* The last mapping event (on_availability); kNoMapping: none since
          * the last request, or logged already. */
         int64_t mapped_ms = kNoMapping;
+        int64_t load_ms = kNoMapping;   /* the last load() */
         uint64_t mapped_seq = 0;     /* its order among all targets' mapping events */
         bool first_show = false;     /* requested and not shown since: its showing is a mapping event */
         bool scene = false;          /* published */
@@ -892,6 +908,7 @@ private:
      * up has had the stock HMI's content mapped, and kBootHoldMs has not
      * passed. */
     bool boot_hold_ = false;
+    bool settling_ = false;   /* settling(), as of the last tick() */
     int64_t reconnect_ms_ = kNoMapping;   /* the last on_renderer_stuck */
     int64_t slot_poll_ms_ = 0;
     std::map<uint64_t, int64_t> released_;   /* scene id -> its release not yet followed by a request */

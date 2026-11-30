@@ -352,6 +352,46 @@ holds its target until its whole rewrite goes.
   whose frames (or repeats) stop for `stall_ms` stops wanting its slot.
 - On SIGTERM every target is released.
 
+### Loss guard
+
+An app's layers too heavy for the KOMBI make it restart 1-3 s after they
+reach it (iDrive 7, seen on the car): the cluster and the HUD go dark, the
+display service (Dcsm2) goes away and comes back 8-60 s later, and the same
+layers are mapped again. The loss guard (`src/loss_guard.h`) keeps such an
+app off the display so the loop ends, while the other apps keep drawing:
+
+- **Suspects.** When the display service goes away, an app is a suspect
+  when, within `loss_guard_window_ms` (10 s) before it, a target it has
+  layers on was mapped (or fetched for a preload), or it made or showed
+  something on a target asked for: a layer, asset, canvas, font or scene
+  made, a layer set visible or preloaded, a mesh part or geometry, a scene
+  edit, a layer's first frame.
+- **Strikes.** The display service back within `loss_guard_ignition_ms`
+  (3 min) is a strike against a lone suspect. With two or more suspects no
+  one is struck.
+- **One at a time.** After a loss with any suspect, the apps come back one
+  at a time: the first (fewest strikes, then the one connected first) keeps
+  its connection; every other app's connections close, so their layers
+  leave the scenes, and their reconnects are not answered until their
+  turn. The next app's turn comes once the one before has been up longer
+  than the window, its targets shown and none of its layers waiting for
+  its first frame, or after 30 s. A loss meanwhile strikes only the app let
+  in last. A loss with no suspect (the KOMBI restarting by itself) changes
+  nothing.
+- **Quarantine.** `loss_guard_strikes` (2) strikes within
+  `loss_guard_span_ms` (10 min) quarantine the app until the next ignition
+  cycle or service start: its connections close, and its reconnects get a
+  `quarantine` event with the reason in place of the hello, and nothing they
+  send reaches the display. One log line names the app and the timings;
+  `cluster-render status` lists strikes, quarantines and the apps waiting
+  their turn.
+- **Ignition cycle.** The display service away `loss_guard_ignition_ms` or
+  more (counted across a suspend of the head unit) forgets every strike,
+  ends every quarantine and lets every app back at once.
+- Nothing is kept on disk. `loss_guard_window_ms = 0` or
+  `loss_guard_strikes = 0` turns the guard off. iDrive 8's DCSM never
+  reports going away, so the guard only acts on iDrive 7.
+
 ### Identity and packaging
 
 `hmi_5000` (the one uid allowed Dcsm2 and the RAMSES offers), participant
@@ -391,8 +431,8 @@ node release/tool_artifact.js native/cluster-render --out /tmp/kit   # runs make
 [`cluster-render.conf`](cluster-render.conf) lists every setting with its
 default: the generation (`auto`, `7` or `8`), the identity, the targets
 (slot, content class, scene id, size, linger; on iDrive 8 the `id8_` ones),
-the targets that take scene files, the guide hold, the upload budget and
-the tick. A unit's own settings go in
+the targets that take scene files, the guide hold, the upload budget, the
+loss guard and the tick. A unit's own settings go in
 `/var/opt/cluster-render/cluster-render.local.conf`, which updates keep;
 each key there replaces the shipped value, and `key += a,b` adds to a list.
 `-s key=value` on the command line overrides both. An error in the shipped

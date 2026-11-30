@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "log.h"
@@ -603,6 +604,289 @@ void Server::drop_client(size_t i)
     status_gen_++;
 }
 
+namespace {
+
+/* CLOCK_BOOTTIME, which goes on through a suspend; the loop's clock does
+ * not. */
+int64_t boot_ms()
+{
+#ifdef CLOCK_BOOTTIME
+    struct timespec ts;
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0)
+        return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+    return -1;
+}
+
+/* A turn ends at the latest this long after the app was let in, so an app
+ * that never comes back or whose target never shows holds up no other. */
+const int64_t kTurnCapMs = 30000;
+
+}  // namespace
+
+std::vector<int> Server::targets_of(const Client &c) const
+{
+    std::vector<bool> on(slots_->targets().size(), false);
+    for (const auto &kv : c.refs) {
+        const Layer *l = comp_->layer(c.id, kv.second);
+        const int t = l ? l->target() : comp_->scene_target(kv.second);
+        if (t >= 0 && (size_t)t < on.size())
+            on[t] = true;
+    }
+    std::vector<int> out;
+    for (size_t t = 0; t < on.size(); t++)
+        if (on[t])
+            out.push_back((int)t);
+    return out;
+}
+
+void Server::note(Client &c, int target, int64_t now_ms)
+{
+    c.events[target] = now_ms;
+}
+
+bool Server::park_if_held(Client &c)
+{
+    if (!guard_.on())
+        return false;
+    const std::string app = app_key(c);
+    const bool quarantined = guard_.quarantined(app);
+    if (!quarantined) {
+        if (!staggering_ || app == turn_ || std::find(let_in_.begin(), let_in_.end(), app) != let_in_.end())
+            return false;
+        if (std::find(turns_.begin(), turns_.end(), app) == turns_.end())
+            turns_.push_back(app);
+    }
+    c.parked = true;
+    for (int fd : c.fds)
+        close(fd);
+    c.fds.clear();
+    status_gen_++;
+    log_info("client %llu (%s) %s", (unsigned long long)c.id, app.c_str(),
+             quarantined ? "quarantined: not answered" : "waits its turn: not answered yet");
+    if (quarantined)
+        send(c, cr::json_object({{"ev", cr::json_quote("quarantine")}, {"reason", cr::json_quote(guard_.why(app))}}));
+    return true;
+}
+
+void Server::close_app(const std::string &app)
+{
+    for (Client &c : clients_)
+        if (c.greeted && app_key(c) == app)
+            c.closing = true;
+}
+
+void Server::on_display(bool up, int64_t now_ms)
+{
+    if (!guard_.on())
+        return;
+    if (!up) {
+        if (guard_.away())
+            return;
+        /* Each app's closest event within the window: something made or
+         * shown on a target asked for (so it reached the display), or the
+         * mapping, since the display service last came back, of a target
+         * it has content on. */
+        const int64_t window = guard_.config().window_ms;
+        std::map<std::string, LossGuard::Suspect> by_app;
+        for (const Client &c : clients_) {
+            if (c.closing || c.parked || !c.greeted)
+                continue;
+            LossGuard::Suspect s;
+            s.app = app_key(c);
+            s.after_ms = -1;
+            for (const auto &kv : c.events) {
+                const int64_t after = now_ms - kv.second;
+                if (after <= window && (slots_->requested(kv.first) || slots_->loaded(kv.first)) &&
+                    (s.after_ms < 0 || after < s.after_ms)) {
+                    s.after_ms = after;
+                    s.what = "a change on " + slots_->targets()[kv.first].name;
+                }
+            }
+            for (int t : targets_of(c)) {
+                const int64_t m = slots_->mapping_ms(t);
+                const int64_t after = now_ms - m;
+                if (m >= back_ms_ && after >= 0 && after <= window && (s.after_ms < 0 || after < s.after_ms)) {
+                    s.after_ms = after;
+                    s.what = "the mapping of " + slots_->targets()[t].name;
+                }
+            }
+            if (s.after_ms < 0)
+                continue;
+            auto it = by_app.find(s.app);
+            if (it == by_app.end() || s.after_ms < it->second.after_ms)
+                by_app[s.app] = s;
+        }
+        std::vector<LossGuard::Suspect> suspects;
+        const int64_t boot = boot_ms();
+        /* A suspend since the last tick: the loop's clock did not count it,
+         * so what came before is older than it says. */
+        const bool slept = boot >= 0 && tick_boot_ms_ >= 0 && (boot - tick_boot_ms_) - (now_ms - tick_ms_) > 1000;
+        if (!slept)
+            for (const auto &kv : by_app)
+                suspects.push_back(kv.second);
+        gone_ms_ = now_ms;
+        gone_boot_ms_ = boot;
+        guard_.gone(suspects, staggering_ ? turn_ : std::string(), now_ms);
+        return;
+    }
+    back_ms_ = now_ms;
+    if (!guard_.away())
+        return;
+    int64_t away = now_ms - gone_ms_;
+    const int64_t boot = boot_ms();
+    if (boot >= 0 && gone_boot_ms_ >= 0 && boot - gone_boot_ms_ > away)
+        away = boot - gone_boot_ms_;
+    const LossGuard::Verdict v = guard_.back(away);
+    status_gen_++;
+    for (const std::string &app : v.quarantined)
+        close_app(app);   /* it comes back parked, told why */
+    for (const std::string &app : v.released)
+        close_app(app);   /* it comes back and makes everything again */
+    if (v.ignition) {
+        if (staggering_) {
+            log_info("loss guard: an ignition cycle: every app drawn again at once");
+            for (Client &c : clients_)
+                if (c.parked)
+                    c.closing = true;
+            end_stagger();
+        }
+        return;
+    }
+    if (v.suspected || staggering_)
+        stagger(now_ms);
+}
+
+void Server::stagger(int64_t now_ms)
+{
+    staggering_ = true;
+    turns_.clear();
+    turn_.clear();
+    turn_ms_ = -1;
+    let_in_.clear();
+    /* Fewer strikes first, then in the order they connected. */
+    std::vector<std::pair<int, std::string>> order;
+    for (Client &c : clients_) {
+        if (c.closing || !c.greeted)
+            continue;
+        const std::string app = app_key(c);
+        if (guard_.quarantined(app))
+            continue;
+        bool listed = false;
+        for (const auto &o : order)
+            listed = listed || o.second == app;
+        if (!listed)
+            order.push_back(std::make_pair(guard_.strikes(app, now_ms), app));
+    }
+    std::stable_sort(order.begin(), order.end(),
+                     [](const std::pair<int, std::string> &a, const std::pair<int, std::string> &b) {
+                         return a.first < b.first;
+                     });
+    std::string names;
+    for (const auto &o : order) {
+        turns_.push_back(o.second);
+        names += (names.empty() ? "" : ", ") + o.second;
+    }
+    /* The first keeps its connection and is let in at once; every other
+     * app's layers go, so none reaches the display before its turn. */
+    if (!turns_.empty()) {
+        turn_ = turns_.front();
+        turns_.pop_front();
+        turn_ms_ = now_ms;
+    }
+    for (Client &c : clients_)
+        if (!c.closing && c.greeted && !c.parked && app_key(c) != turn_ && !guard_.quarantined(app_key(c)))
+            c.closing = true;
+        else if (c.parked && app_key(c) == turn_)
+            c.closing = true;   /* it reconnects and is answered */
+    status_gen_++;
+    log_info("loss guard: the apps let back one at a time, each once the one before has been up %lld ms: %s",
+             (long long)guard_.config().window_ms, names.empty() ? "none connected" : names.c_str());
+}
+
+void Server::end_stagger()
+{
+    staggering_ = false;
+    turns_.clear();
+    turn_.clear();
+    turn_ms_ = -1;
+    let_in_.clear();
+    status_gen_++;
+}
+
+bool Server::turn_done(int64_t now_ms) const
+{
+    if (now_ms - turn_ms_ >= kTurnCapMs)
+        return true;
+    if (slots_->settling())
+        return false;
+    /* Up longer than the window since it was let in and since its targets'
+     * last mapping, each asked for and shown, and none of its layers
+     * waiting for its first content (a map whose phone sends a frame only
+     * every few seconds). */
+    int64_t last = turn_ms_;
+    bool back = false;
+    for (const Client &c : clients_) {
+        if (c.closing || c.parked || !c.greeted || app_key(c) != turn_)
+            continue;
+        back = true;
+        std::string why;
+        for (const auto &kv : c.refs)
+            if (comp_->layer(c.id, kv.second) && comp_->state(kv.second, &why) == LayerState::Stalled)
+                return false;
+        for (int t : targets_of(c)) {
+            const TargetState st = slots_->status(t).state;
+            if (st == TargetState::Acquiring || st == TargetState::Loading || st == TargetState::Unavailable ||
+                (st == TargetState::Idle && slots_->wanted(t)))
+                return false;
+            const int64_t m = slots_->mapping_ms(t);
+            if (m >= back_ms_)
+                last = std::max(last, m);
+        }
+    }
+    return back && now_ms - last > guard_.config().window_ms;
+}
+
+void Server::tick(int64_t now_ms)
+{
+    if (!guard_.on())
+        return;
+    tick_ms_ = now_ms;
+    tick_boot_ms_ = boot_ms();
+    guard_.expire(now_ms);
+    if (!staggering_ || !slots_->port().available() || guard_.away())
+        return;
+    if (!turn_.empty()) {
+        if (!turn_done(now_ms))
+            return;
+        if (now_ms - turn_ms_ >= kTurnCapMs)
+            log_info("loss guard: %s let in %lld s ago: the next app's turn", turn_.c_str(),
+                     (long long)(kTurnCapMs / 1000));
+        let_in_.push_back(turn_);
+        turn_.clear();
+        status_gen_++;
+    }
+    if (turns_.empty()) {
+        log_info("loss guard: every app let back");
+        end_stagger();
+        return;
+    }
+    turn_ = turns_.front();
+    turns_.pop_front();
+    turn_ms_ = now_ms;
+    status_gen_++;
+    log_info("loss guard: %s let in%s", turn_.c_str(),
+             turns_.empty() ? "" : (", then " + std::to_string(turns_.size()) + " more").c_str());
+    for (Client &c : clients_)
+        if (c.parked && app_key(c) == turn_)
+            c.closing = true;   /* it reconnects and is answered */
+}
+
+int64_t Server::wake_in_ms(int64_t) const
+{
+    return staggering_ ? 250 : -1;
+}
+
 void Server::read_client(Client &c, int64_t now_ms)
 {
     /* At most a few messages' worth per pass, so one busy producer cannot
@@ -610,7 +894,7 @@ void Server::read_client(Client &c, int64_t now_ms)
     size_t budget = 4 << 20;
     for (;;) {
         ssize_t r = c.in.fill(c.fd, &c.fds);
-        while (c.fds.size() > cr::kShmMaxSlots) {   /* more than an op takes at once: not kept */
+        while (c.fds.size() > (c.parked ? 0 : cr::kShmMaxSlots)) {   /* more than an op takes at once: not kept */
             close(c.fds.front());
             c.fds.pop_front();
         }
@@ -915,10 +1199,23 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
         return;
     }
     const std::string op = str(j, "op");
+    if (c.parked)
+        return;
     if (op != "status")
         status_gen_++;
-    if (op == "hello") {
+    if (op == "hello")
         c.app = str(j, "app", "?").substr(0, 64);
+    if (!c.greeted && op != "status") {
+        c.greeted = true;
+        if (park_if_held(c))
+            return;
+    }
+    if (guard_.on() && (op == "layer" || op == "asset" || op == "canvas" || op == "font" || op == "scene")) {
+        const int t = slots_->index(str(j, "target"));
+        if (t >= 0)
+            note(c, t, now_ms);
+    }
+    if (op == "hello") {
         std::string targets;
         for (const TargetSpec &t : slots_->targets())
             if (t.follows.empty())
@@ -999,6 +1296,18 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
     num(j, "ref", 0, 4294967295.0, &ref_d, &err);
     const uint32_t ref = (uint32_t)ref_d;
     auto it = c.refs.find(ref);
+    if (guard_.on() && it != c.refs.end()) {
+        /* Content shown or changed on its target: a layer set visible, a
+         * mesh part, a scene edited. */
+        const Layer *ol = comp_->layer(c.id, it->second);
+        const int t = ol ? ol->target() : comp_->scene_target(it->second);
+        const bool shows = op == "set" && ol &&
+                           ((!ol->params.visible && str(j, "visible") == "1") ||
+                            (!ol->params.preload && str(j, "preload") == "1") ||
+                            (!ol->params.prewarm && str(j, "prewarm") == "1"));
+        if (t >= 0 && (op == "edit" || op == "part" || shows))
+            note(c, t, now_ms);
+    }
     if (op == "edit") {
         op_edit(c, ref, j);
         return;
@@ -1174,6 +1483,8 @@ void Server::handle_slot(Client &c, uint32_t ref, Layer *l, unsigned k, int64_t 
     else if (static_cast<VideoLayer *>(l)->frame_bytes() != m->second.slot_bytes)
         why = "the layer's frames are another size";
     if (why.empty()) {
+        if (guard_.on() && !l->ready(now_ms))
+            note(c, l->target(), now_ms);   /* its first content */
         static_cast<VideoLayer *>(l)->offer(m->second.map + cr::kShmHeader + (size_t)k * m->second.slot_bytes, now_ms);
         /* Copied out: the client may fill the slot again. */
         __atomic_store_n(reinterpret_cast<uint32_t *>(m->second.map) + k, 0u, __ATOMIC_RELEASE);
@@ -1194,6 +1505,8 @@ void Server::op_slot(Client &c, uint32_t ref, Layer *l, const cr::Json &j, int64
 
 void Server::on_slot(Client &c, const char *body, size_t n, int64_t now_ms)
 {
+    if (c.parked)
+        return;
     uint32_t ref = 0, k = 0;
     if (!cr::parse_slot(body, n, &ref, &k)) {
         error(c, "slot", 0, "malformed slot");
@@ -1830,6 +2143,8 @@ void Server::op_uniform(Client &c, uint32_t ref, Layer *l, const cr::Json &j)
 }
 void Server::on_frame(Client &c, const char *body, size_t n, int64_t now_ms)
 {
+    if (c.parked)
+        return;
     cr::FrameHeader h;
     if (!cr::parse_frame(body, n, &h)) {
         error(c, "frame", 0, "malformed frame");
@@ -1839,6 +2154,8 @@ void Server::on_frame(Client &c, const char *body, size_t n, int64_t now_ms)
     Layer *l = it == c.refs.end() ? nullptr : comp_->layer(c.id, it->second);
     auto ai = c.assets.find(h.ref);
     Asset *asset = ai == c.assets.end() ? nullptr : comp_->asset(c.id, ai->second);
+    if (guard_.on() && l && !l->ready(now_ms))
+        note(c, l->target(), now_ms);   /* its first content */
     std::string err;
     if (asset) {
         std::vector<crk::PixelRect> rects;
@@ -1892,6 +2209,8 @@ void floats_le(const uint8_t *src, size_t n, std::vector<float> *out)
 
 void Server::on_mesh(Client &c, const char *body, size_t n, int64_t now_ms)
 {
+    if (c.parked)
+        return;
     cr::MeshHeader h;
     std::string err;
     if (!cr::parse_mesh(body, n, &h, &err)) {
@@ -1904,6 +2223,9 @@ void Server::on_mesh(Client &c, const char *body, size_t n, int64_t now_ms)
         error(c, "mesh", h.ref, "no such layer");
         return;
     }
+    if (guard_.on())
+        if (const Layer *ml = comp_->layer(c.id, it->second))
+            note(c, ml->target(), now_ms);
     MeshData d;
     d.vertices = h.vertices;
     floats_le(h.position, (size_t)h.vertices * 3, &d.position);
@@ -1982,7 +2304,7 @@ void Server::report(int64_t now_ms)
     const Governor &gov = comp_->governor();
     std::string reason;
     for (Client &c : clients_) {
-        if (c.closing || c.app.empty())
+        if (c.closing || c.app.empty() || c.parked)
             continue;
         const Compositor::FpsRequest *by = nullptr;
         const uint32_t cap = comp_->fps_cap(c.id, &by);
@@ -2150,6 +2472,14 @@ std::string Server::format_status(int64_t now_ms, bool live) const
         s += app_of(kv.second.owner) + " " + layer_host_text(kv.first.first, kv.first.second) + "\n";
     for (const std::string &d : drop_ins_)
         s += "drop-in " + d + "\n";
+    s += guard_.status_text();
+    if (staggering_) {
+        std::string waiting;
+        for (const std::string &app : turns_)
+            waiting += (waiting.empty() ? "" : ", ") + app;
+        s += "loss guard: the apps let back one at a time" + (turn_.empty() ? std::string() : "; let in last: " + turn_) +
+             (waiting.empty() ? std::string() : "; waiting: " + waiting) + "\n";
+    }
     s += live ? slots_->renderer_text(now_ms) : slots_->renderer_state(now_ms);
     s += live ? slots_->port().status_text(now_ms) : slots_->port().status_state();
     s += slots_->table_text();

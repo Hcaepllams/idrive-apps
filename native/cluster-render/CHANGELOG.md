@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+On iDrive 7, an app whose layers keep making the cluster and the HUD restart is kept off them until the next ignition cycle, and the other apps keep drawing; it gets a `quarantine` event with the reason.
+
 ## 0.8.19
 
 Build checks guard against timed-wait clock mismatches on iDrive 7.

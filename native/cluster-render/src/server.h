@@ -22,6 +22,7 @@
 
 #include "cluster_render/protocol.h"
 #include "compositor.h"
+#include "loss_guard.h"
 #include "recv_buffer.h"
 #include "slots.h"
 
@@ -50,7 +51,7 @@ public:
     /* Stable state signature of status_text() (no ticking ages or routine
      * periodic counts), used to avoid rewriting status.txt when unchanged. */
     std::string status_key(int64_t now_ms) const;
-    uint64_t status_generation() const { return status_gen_; }
+    uint64_t status_generation() const { return status_gen_ + guard_.generation(); }
     /* Where the scene files clients name may come from (scene_file.h). */
     void set_scene_files(const SceneFiles &where) { scene_files_ = where; }
     /* The drop-ins' lines for the status (ServiceConfig::drop_ins). */
@@ -61,6 +62,16 @@ public:
     }
     /* The remembered ceiling's line for the status (CeilingMemory). */
     std::function<std::string()> ceiling_text;
+
+    /* The loss guard (loss_guard.h, README.md "Loss guard"). */
+    void set_loss_guard(const LossGuardConfig &cfg) { guard_ = LossGuard(cfg); }
+    /* The display service going away or coming back (SlotManager::on_display). */
+    void on_display(bool up, int64_t now_ms);
+    /* Lets the next app in while the apps come back one at a time; after
+     * the slot manager's tick. */
+    void tick(int64_t now_ms);
+    /* Milliseconds until tick() has work; -1: none. */
+    int64_t wake_in_ms(int64_t now_ms) const;
 
 private:
     struct Client {
@@ -96,6 +107,14 @@ private:
         std::string budget_reason_sent;
         uint32_t fps_cap_sent = 0;   /* the fps of its last fps_cap event; 0: none or none sent */
         bool closing = false;
+        /* Its first op other than status came (the hello, or anything
+         * else from a client that sends none). */
+        bool greeted = false;
+        /* Its app waits its turn or is quarantined (the loss guard): its
+         * hello is not answered and everything it sends is dropped. */
+        bool parked = false;
+        /* By target: when it last made or showed something there. */
+        std::map<int, int64_t> events;
         /* Descriptors it passed, not taken by an op yet (oldest first). */
         std::deque<int> fds;
         /* By video layer ref: its shared frames (PROTOCOL.md "Shared frames"). */
@@ -151,6 +170,22 @@ private:
     void op_on_layer(Client &c, const std::string &op, uint32_t ref, Layer *l, const cr::Json &j);
     void op_uniform(Client &c, uint32_t ref, Layer *l, const cr::Json &j);
     bool apply(Layer *l, const cr::Json &j, std::string *err);
+    /* The loss guard's name for c's app: its hello's, "?" for none. */
+    static std::string app_key(const Client &c) { return c.app.empty() ? std::string("?") : c.app; }
+    /* The targets c has layers or scene content on. */
+    std::vector<int> targets_of(const Client &c) const;
+    /* c made or showed something on target now. */
+    void note(Client &c, int target, int64_t now_ms);
+    /* At c's first op: parks it while its app waits its turn or is
+     * quarantined; true when it did. */
+    bool park_if_held(Client &c);
+    /* Every client of app closes; it reconnects and makes everything again. */
+    void close_app(const std::string &app);
+    /* Starts letting the apps back one at a time. */
+    void stagger(int64_t now_ms);
+    void end_stagger();
+    /* The app let in last has been up longer than the window. */
+    bool turn_done(int64_t now_ms) const;
     /* The app name of the client with this id; "?" for none. */
     std::string app_of(uint64_t id) const;
     std::string format_status(int64_t now_ms, bool live) const;
@@ -173,6 +208,21 @@ private:
     std::vector<Compositor::FpsRequest> fps_requests_last_;
     std::string fps_requests_;
     uint64_t status_gen_ = 0;
+
+    LossGuard guard_;
+    /* When the display service went away (the loop's clock and
+     * CLOCK_BOOTTIME, which counts a suspend), and when it came back last;
+     * -1: not since the start. */
+    int64_t gone_ms_ = -1, gone_boot_ms_ = -1, back_ms_ = -1;
+    /* The last tick() on both clocks. */
+    int64_t tick_ms_ = -1, tick_boot_ms_ = -1;
+    /* The apps let back one at a time: those still waiting, in order, the
+     * one let in last and when, and those let in. */
+    bool staggering_ = false;
+    std::deque<std::string> turns_;
+    std::string turn_;
+    int64_t turn_ms_ = -1;
+    std::vector<std::string> let_in_;
 };
 
 }  // namespace crs
