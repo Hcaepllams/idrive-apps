@@ -353,8 +353,7 @@ bool Compositor::shaders_go(const Entry &e)
     if (fx_tokens_ < std::min(n, (double)shader_burst_))
         return false;
     fx_tokens_ -= n;
-    const TargetState st = slots_->status(e.layer->target()).state;
-    if (st == TargetState::Acquiring || st == TargetState::Loading) {
+    if (slots_->fetching(e.layer->target())) {
         targets_[e.layer->target()].unshown_fx += fresh.size();
         fx_unshown_ += fresh.size();
     }
@@ -369,8 +368,7 @@ void Compositor::refill_shaders()
      * no longer one pending whole. */
     for (size_t ti = 0; ti < targets_.size(); ti++) {
         Target &t = targets_[ti];
-        const TargetState st = slots_->status((int)ti).state;
-        if (t.unshown_fx && st != TargetState::Acquiring && st != TargetState::Loading) {
+        if (t.unshown_fx && !slots_->fetching((int)ti)) {
             fx_unshown_ -= std::min(fx_unshown_, t.unshown_fx);
             t.unshown_fx = 0;
         }

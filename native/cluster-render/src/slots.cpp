@@ -726,7 +726,10 @@ void SlotManager::acquire(int i, int64_t now_ms)
         set(i, TargetState::Waiting, Holder::None, "scene id in use by another target", now_ms, now_ms);
         return;
     }
-    if (!prepare(i, now_ms))
+    preparing_ = i;
+    const bool prepared = prepare(i, now_ms);
+    preparing_ = -1;
+    if (!prepared)
         return;
     t.requested = true;
     t.remapped = false;
@@ -753,7 +756,10 @@ void SlotManager::load(int i, int64_t now_ms)
         set(i, TargetState::Waiting, Holder::None, "scene id in use by another target", now_ms, now_ms);
         return;
     }
-    if (!prepare(i, now_ms))
+    preparing_ = i;
+    const bool prepared = prepare(i, now_ms);
+    preparing_ = -1;
+    if (!prepared)
         return;
     log_info("target %s: a layer has preload 1: fetching scene 0x%llx, not mapping it", spec.name.c_str(),
              (unsigned long long)spec.scene_id);

@@ -579,6 +579,13 @@ public:
     bool requested(int target) const { return t_[target].requested; }
     /* A layer or scene content wants the target (want()). */
     bool wanted(int target) const { return t_[target].wanted; }
+    /* The display is fetching the target's scene: published for a request
+     * or a load (also while publishing it for one), not yet had. */
+    bool fetching(int target) const
+    {
+        const TargetState st = t_[target].status.state;
+        return preparing_ == target || st == TargetState::Acquiring || st == TargetState::Loading;
+    }
     /* The target's last mapping event (our request of it, or the display's
      * first showing after that, as on_availability logs it) or fetch of its
      * scene for a preload; kNoMapping: none. */
@@ -909,6 +916,7 @@ private:
      * passed. */
     bool boot_hold_ = false;
     bool settling_ = false;   /* settling(), as of the last tick() */
+    int preparing_ = -1;      /* the target acquire() or load() publishes now */
     int64_t reconnect_ms_ = kNoMapping;   /* the last on_renderer_stuck */
     int64_t slot_poll_ms_ = 0;
     std::map<uint64_t, int64_t> released_;   /* scene id -> its release not yet followed by a request */
