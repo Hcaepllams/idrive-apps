@@ -184,8 +184,17 @@ private:
     /* Starts letting the apps back one at a time. */
     void stagger(int64_t now_ms);
     void end_stagger();
-    /* The app let in last has been up longer than the window. */
-    bool turn_done(int64_t now_ms) const;
+    /* The app let in last is back with its content on the display; the
+     * latest mapping of its targets since the display service came back
+     * raised into *last_mapping. */
+    bool turn_ready(int64_t *last_mapping) const;
+    /* Every quarantine in released ends and every app is let back at once
+     * (an ignition cycle). */
+    void let_all_back(const std::vector<std::string> &released);
+    /* The head unit slept since the last call (CLOCK_BOOTTIME went on, the
+     * loop's clock did not): events before it are not counted, and a sleep
+     * of ignition_ms or more is an ignition cycle. */
+    bool slept(int64_t now_ms);
     /* The app name of the client with this id; "?" for none. */
     std::string app_of(uint64_t id) const;
     std::string format_status(int64_t now_ms, bool live) const;
@@ -216,13 +225,17 @@ private:
     int64_t gone_ms_ = -1, gone_boot_ms_ = -1, back_ms_ = -1;
     /* The last tick() on both clocks. */
     int64_t tick_ms_ = -1, tick_boot_ms_ = -1;
+    /* When the head unit last woke from a suspend; -1: not since the start. */
+    int64_t woke_ms_ = -1;
     /* The apps let back one at a time: those still waiting, in order, the
      * one let in last and when, and those let in. */
     bool staggering_ = false;
     std::deque<std::string> turns_;
     std::string turn_;
     int64_t turn_ms_ = -1;
+    int64_t turn_ready_ms_ = -1;   /* since when its content has been on the display; -1: not */
     std::vector<std::string> let_in_;
+    std::vector<std::string> unsettled_;   /* let in when their turn's cap ran out, not settled */
 };
 
 }  // namespace crs

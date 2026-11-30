@@ -2,16 +2,19 @@
  * Copyright (C) 2026 Robert Nisipeanu, sergey-olefir */
 #include "loss_guard.h"
 
+#include <algorithm>
+
 #include "log.h"
 
 namespace crs {
 
-void LossGuard::gone(const std::vector<Suspect> &suspects, const std::string &turn, int64_t now_ms)
+void LossGuard::gone(const std::vector<Suspect> &suspects, const std::vector<std::string> &candidates,
+                     int64_t now_ms)
 {
     if (gone_ms_ >= 0)
         return;
     gone_ms_ = now_ms;
-    turn_ = turn;
+    candidates_ = candidates;
     suspects_.clear();
     if (on())
         for (const Suspect &s : suspects)
@@ -28,41 +31,26 @@ LossGuard::Verdict LossGuard::back(int64_t away_ms)
     gone_ms_ = -1;
     std::vector<Suspect> suspects;
     suspects.swap(suspects_);
-    std::string turn;
-    turn.swap(turn_);
+    std::vector<std::string> candidates;
+    candidates.swap(candidates_);
     if (!on())
         return v;
     if (away_ms >= cfg_.ignition_ms) {
         v.ignition = true;
-        std::string ended;
-        for (const auto &kv : apps_)
-            if (kv.second.quarantined) {
-                v.released.push_back(kv.first);
-                ended += (ended.empty() ? "" : ", ") + kv.first;
-            }
-        if (!apps_.empty())
-            log_info("loss guard: the display service was away %lld s, an ignition cycle: every strike "
-                     "forgotten%s%s",
-                     (long long)(away_ms / 1000), ended.empty() ? "" : ", quarantine ended for ", ended.c_str());
-        if (!apps_.empty())
-            gen_++;
-        apps_.clear();
+        v.released = ignition("the display service was away " + std::to_string(away_ms / 1000) + " s");
         return v;
     }
     v.suspected = !suspects.empty();
-    if (!turn.empty()) {
-        /* One at a time: the app let in last is the only change since the
-         * others had been up longer than the window. */
+    if (!candidates.empty()) {
+        /* One at a time: only the candidates changed. */
+        std::vector<Suspect> in;
         for (const Suspect &s : suspects)
-            if (s.app == turn) {
-                strike(s, gone_ms, away_ms, &v);
-                return v;
-            }
-        if (!suspects.empty())
-            log_info("loss guard: the display service went away while %s was let in, %s not in the window: no "
-                     "strike",
-                     turn.c_str(), turn.c_str());
-        return v;
+            if (std::find(candidates.begin(), candidates.end(), s.app) != candidates.end())
+                in.push_back(s);
+        if (in.empty() && !suspects.empty())
+            log_info("loss guard: the display service went away while the apps came back one at a time, none of "
+                     "those let in last in the window: no strike");
+        suspects.swap(in);
     }
     if (suspects.size() > 1) {
         std::string who;
@@ -76,6 +64,24 @@ LossGuard::Verdict LossGuard::back(int64_t away_ms)
     if (suspects.size() == 1)
         strike(suspects[0], gone_ms, away_ms, &v);
     return v;
+}
+
+std::vector<std::string> LossGuard::ignition(const std::string &why)
+{
+    std::vector<std::string> released;
+    std::string ended;
+    for (const auto &kv : apps_)
+        if (kv.second.quarantined) {
+            released.push_back(kv.first);
+            ended += (ended.empty() ? "" : ", ") + kv.first;
+        }
+    if (!apps_.empty()) {
+        log_info("loss guard: %s, an ignition cycle: every strike forgotten%s%s", why.c_str(),
+                 ended.empty() ? "" : ", quarantine ended for ", ended.c_str());
+        gen_++;
+    }
+    apps_.clear();
+    return released;
 }
 
 void LossGuard::strike(const Suspect &s, int64_t at_ms, int64_t away_ms, Verdict *v)

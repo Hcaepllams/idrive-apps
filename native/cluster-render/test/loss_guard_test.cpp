@@ -2,8 +2,9 @@
  * Copyright (C) 2026 Robert Nisipeanu */
 /* Host test for the loss guard's decisions (loss_guard.h): a lone suspect
  * struck, quarantined at the second strike with the timings named; two
- * suspects no strike; while the apps come back one at a time only the app
- * let in last struck, and nobody when it is not in the window; suspects
+ * suspects no strike; while the apps come back one at a time only a
+ * candidate (the app let in last, or one let in before its targets were
+ * shown) struck, nobody when none is in the window or two are; suspects
  * past the window left out; strikes older than the span not counted and
  * expired; an absence of ignition_ms or more no strike, every strike
  * forgotten and every quarantine ended; a second gone() before back()
@@ -35,9 +36,9 @@ static LossGuard::Suspect sus(const std::string &app, int64_t after, const std::
 
 /* One loss at at_ms with suspects, back after away_ms. */
 static LossGuard::Verdict loss(LossGuard &g, const std::vector<LossGuard::Suspect> &s, int64_t at_ms,
-                               int64_t away_ms = 9000, const std::string &turn = "")
+                               int64_t away_ms = 9000, const std::vector<std::string> &candidates = {})
 {
-    g.gone(s, turn, at_ms);
+    g.gone(s, candidates, at_ms);
     return g.back(away_ms);
 }
 
@@ -66,13 +67,19 @@ int main()
         LossGuard::Verdict v = loss(g, {sus("heavy", 2000), sus("waze", 2000)}, 1000000);
         ok("two suspects: no strike, suspected (the apps let back one at a time)",
            v.suspected && g.strikes("heavy", 1000000) == 0 && g.strikes("waze", 1000000) == 0);
-        v = loss(g, {sus("heavy", 2000), sus("waze", 2500)}, 1030000, 9000, "heavy");
+        v = loss(g, {sus("heavy", 2000), sus("waze", 2500)}, 1030000, 9000, {"heavy"});
         ok("one at a time: only the app let in last struck",
            g.strikes("heavy", 1030000) == 1 && g.strikes("waze", 1030000) == 0);
-        v = loss(g, {sus("waze", 2000)}, 1060000, 9000, "heavy");
+        v = loss(g, {sus("waze", 2000)}, 1060000, 9000, {"heavy"});
         ok("one at a time, the app let in last not in the window: no strike",
            g.strikes("heavy", 1060000) == 1 && g.strikes("waze", 1060000) == 0 && v.suspected);
-        v = loss(g, {sus("heavy", 1500)}, 1090000, 9000, "heavy");
+        v = loss(g, {sus("heavy", 1500), sus("theme", 4000)}, 1090000, 9000, {"waze", "theme"});
+        ok("one at a time, the app let in last and one let in before its targets were shown both candidates: only "
+           "the one in the window struck",
+           g.strikes("theme", 1090000) == 1 && g.strikes("waze", 1090000) == 0 && g.strikes("heavy", 1090000) == 1);
+        v = loss(g, {sus("heavy", 1500), sus("waze", 4000)}, 1100000, 9000, {"waze", "heavy"});
+        ok("two candidates in the window: no strike", g.strikes("heavy", 1100000) == 1 && !g.quarantined("waze"));
+        v = loss(g, {sus("heavy", 1500)}, 1120000, 9000, {"heavy"});
         ok("its second: quarantined, waze never", g.quarantined("heavy") && !g.quarantined("waze"));
     }
     {
@@ -108,8 +115,8 @@ int main()
     }
     {
         LossGuard g;
-        g.gone({sus("heavy", 2000)}, "", 1000000);
-        g.gone({sus("waze", 100)}, "", 1001000);
+        g.gone({sus("heavy", 2000)}, {}, 1000000);
+        g.gone({sus("waze", 100)}, {}, 1001000);
         LossGuard::Verdict v = g.back(9000);
         ok("a second gone() before back(): ignored", g.strikes("heavy", 1000000) == 1 && g.strikes("waze", 1000000) == 0);
         v = g.back(9000);

@@ -33,7 +33,9 @@
  * that takes them; a shared value a layer's uniform follows, set and
  * animated; a pivot, a part following it and an eased animation; a font
  * and text layers drawn by the service, a line of 64 glyphs one message of
- * its string; close() and connect() in one tick making one connection. */
+ * its string; a quarantine told in place of the hello, nothing sent while it
+ * holds, ended by close() with connect() saying hello again; close() and
+ * connect() in one tick making one connection. */
 'use strict';
 
 const assert = require('assert');
@@ -750,6 +752,53 @@ async function main() {
         show.close();
         ok('showcase: the geometry page draws 16 instances where the hello says the service draws them',
             asked && seen.some((m) => m.op === 'part' && m.instances === 16));
+    }
+
+    {
+        /* Quarantined (the loss guard): told why in place of the hello,
+         * nothing sent while it holds; close() ends it and connect() says
+         * hello again. */
+        const qgot = [];
+        let qpeer = null;
+        const q = net.createServer((s) => {
+            qpeer = s;
+            let buf = Buffer.alloc(0);
+            s.on('data', (d) => {
+                buf = Buffer.concat([buf, d]);
+                while (buf.length >= 5 && buf.length >= 4 + buf.readUInt32LE(0)) {
+                    const len = buf.readUInt32LE(0);
+                    if (buf[4] === 0x4a) qgot.push(JSON.parse(buf.slice(5, 4 + len).toString('utf8')));
+                    buf = buf.slice(4 + len);
+                }
+            });
+            s.on('error', () => {});
+        });
+        const qSock = sock + '.q';
+        await new Promise((r) => q.listen(qSock, r));
+        const qc = new ClusterRender('heavy', qSock);
+        const told = [];
+        qc.on('quarantine', (why) => told.push(why));
+        qc.connect();
+        const ql = qc.effect({ target: 'panel', w: 32, h: 32, fs: 'void main(){}' });
+        await until(() => qpeer !== null && qgot.some((m) => m.op === 'hello'), 2000);
+        const body = Buffer.from(JSON.stringify({ ev: 'quarantine', reason: 'the display service went away' }));
+        const head = Buffer.alloc(5);
+        head.writeUInt32LE(body.length + 1, 0);
+        head[4] = 0x4a;
+        qpeer.write(Buffer.concat([head, body]));
+        await until(() => told.length === 1, 2000);
+        const sent = qgot.length;
+        qc.set(ql, { x: 4 });
+        await sleep(100);
+        ok('quarantine: told why, and nothing sent while it holds',
+            qc.quarantine === 'the display service went away' && told[0] === qc.quarantine && qgot.length === sent);
+        qc.close();
+        ok('quarantine: close() ends it', qc.quarantine === '' && told[1] === '');
+        qc.connect();
+        const hellos = await until(() => qgot.filter((m) => m.op === 'hello').length === 2, 2000);
+        ok('quarantine: connect() after close() says hello again', hellos);
+        qc.close();
+        q.close();
     }
 
     clearInterval(feed);

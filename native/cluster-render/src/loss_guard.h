@@ -11,12 +11,13 @@
  *
  * - When the display service goes away (gone()), the server names the
  *   apps with an event within window_ms before it: a target they have
- *   content on mapped, or content made or shown on a target that is asked
- *   for (the suspects).
+ *   content on mapped, or a layer, asset, canvas or scene made, or a
+ *   layer's first content, on a target that is asked for (the suspects).
  * - When it comes back (back()) after less than ignition_ms, one suspect is
  *   struck. Two or more strike nobody: the server then lets the apps back
  *   one at a time (server.h), and a loss while it does so can only strike
- *   the app let in last (turn), which is the one that changed.
+ *   the app let in last or one let in before its targets were shown (the
+ *   candidates), the others having been up longer than the window.
  * - An absence of ignition_ms or more is an ignition cycle: no strike,
  *   every strike forgotten, every quarantine ended.
  * - `strikes` strikes against one app within span_ms quarantine it until
@@ -55,10 +56,11 @@ public:
         std::string what;
     };
     /* The display service went away at now_ms after suspects (one each
-     * app; those past window_ms are left out); turn: the app let in last
-     * while the apps come back one at a time, empty: none. Kept for back();
-     * a second gone() before it is ignored. */
-    void gone(const std::vector<Suspect> &suspects, const std::string &turn, int64_t now_ms);
+     * app; those past window_ms are left out); candidates: while the apps
+     * come back one at a time, the only apps that may be struck (the one
+     * let in last and those let in before their targets were shown), empty:
+     * any. Kept for back(); a second gone() before it is ignored. */
+    void gone(const std::vector<Suspect> &suspects, const std::vector<std::string> &candidates, int64_t now_ms);
     bool away() const { return gone_ms_ >= 0; }
 
     struct Verdict {
@@ -70,6 +72,10 @@ public:
     /* The display service is back after away_ms (with no gone() before it:
      * nothing). */
     Verdict back(int64_t away_ms);
+
+    /* An ignition cycle (why: how it was seen): every strike forgotten; the
+     * apps whose quarantine it ended. */
+    std::vector<std::string> ignition(const std::string &why);
 
     bool quarantined(const std::string &app) const;
     /* app's strikes within span_ms of now_ms. */
@@ -100,7 +106,7 @@ private:
     LossGuardConfig cfg_;
     std::map<std::string, App> apps_;
     std::vector<Suspect> suspects_;
-    std::string turn_;
+    std::vector<std::string> candidates_;
     int64_t gone_ms_ = -1;   /* -1: the display service is not gone */
     uint64_t gen_ = 0;
 };

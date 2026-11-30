@@ -477,7 +477,7 @@ void Client::queue(const std::string &json)
 
 void Client::queue_message(const std::string &msg)
 {
-    if (fd_ >= 0)
+    if (fd_ >= 0 && quarantine.empty())   /* quarantined: the service drops it */
         ctl_.push_back(msg);
 }
 

@@ -52,7 +52,9 @@
  * and part hierarchies (motion_over_socket). The loss guard on a KOMBI that
  * restarts 2 s after it shows an app's heavy layer: the heavy app alone
  * quarantined, on its own, beside another app on another target or on the
- * same one, with the boot hold, and let back by an ignition cycle; a drop
+ * same one, with the boot hold, and let back by an ignition cycle; its
+ * target parked through its turn and shown during another app's, which is
+ * never struck; three apps, the heavy one's content late in its turn; a drop
  * long after the last mapping leaving every app connected (loss_guard). */
 #include <fcntl.h>
 #include <poll.h>
@@ -70,6 +72,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -581,7 +584,7 @@ static const int64_t kKombiMs = 2000;
 static bool heavy_shown(Rig &r)
 {
     for (const Layer *l : r.svc->compositor().layers())
-        if (l->params.z == kHeavyZ && l->attached() &&
+        if (l->params.z == kHeavyZ && l->attached() && l->ready(r.now) &&
             r.svc->slots().status(l->target()).state == TargetState::Shown)
             return true;
     return false;
@@ -595,12 +598,16 @@ static bool heavy_made(Rig &r)
     return false;
 }
 
-/* Runs ms of the drive on the KOMBI above; the restarts it made. */
-static int drive(Rig &r, int64_t ms, int64_t away_ms = 9000)
+/* Runs ms of the drive on the KOMBI above, up to max_losses restarts (0:
+ * any); the restarts it made. */
+static int drive(Rig &r, int64_t ms, int64_t away_ms = 9000, int max_losses = 0,
+                 const std::function<void()> &each = nullptr)
 {
     int losses = 0;
     int64_t since = -1;
-    for (int64_t t = 0; t < ms; t += 50) {
+    for (int64_t t = 0; t < ms && (!max_losses || losses < max_losses); t += 50) {
+        if (each)
+            each();
         r.pump(50);
         if (!r.port.up || !heavy_shown(r)) {
             since = -1;
@@ -673,12 +680,76 @@ static void loss_guard_two_apps(const std::string &heavy_target, bool boot_hold,
        h.quarantine.empty() && heavy_made(r) && !has(r.svc->server().status_text(r.now), "loss guard: heavy"));
 }
 
+/* heavy's panel parked behind the stock HMI's content through its turn,
+ * shown only during waze's: waze is never struck. */
+static void loss_guard_parked_turn()
+{
+    const uint64_t kStockPanel = 0x01000401;
+    Rig r;
+    cr::Client h("heavy", r.path), w("waze", r.path);
+    Events ew;
+    ew.wire(w);
+    r.clients = {&h, &w};
+    r.pump(50);
+    effect_on(w, "map", 1);
+    effect_on(h, "panel", kHeavyZ);
+    int losses = drive(r, 20000, 9000, 1);
+    r.port.stock_map(0x203, kStockPanel);
+    losses += drive(r, 35000);
+    ok("parked turn: heavy's turn ends unsettled at 30 s, waze let in, no loss meanwhile",
+       losses == 1 && ew.target["map"] == "shown" && r.svc->slots().status(1).state == TargetState::Parked);
+    r.port.stock_unmap(0x203, kStockPanel);
+    losses += drive(r, 120000);
+    const std::string end = r.svc->server().status_text(r.now);
+    ok(("parked turn: heavy shown later, waze never struck, heavy quarantined (" + std::to_string(losses) +
+        " losses)")
+           .c_str(),
+       w.quarantine.empty() && !has(end, "loss guard: waze") &&
+           has(end, "loss guard: heavy quarantined until the next ignition cycle") && ew.target["map"] == "shown");
+}
+
+/* Three apps; heavy's video on the map waze shows, its phone sending a
+ * frame only every 9 s: each turn waits for its content to be on the
+ * display, and neither waze nor the third app is ever struck. */
+static void loss_guard_late_content()
+{
+    Rig r;
+    cr::Client w("waze", r.path), h("heavy", r.path), t("theme", r.path);
+    r.clients = {&w, &h, &t};
+    r.pump(50);
+    effect_on(w, "map", 1);
+    cr::LayerOptions lo;
+    lo.target = "map";
+    lo.z = kHeavyZ;
+    lo.contend = true;
+    cr::VideoOptions vo;
+    vo.stall_ms = 600000;
+    const uint32_t video = h.video(lo, vo);
+    effect_on(t, "panel", 2);
+    const std::vector<uint8_t> f = atlas(3);
+    int64_t next_frame = r.now;
+    uint32_t seq = 1;
+    const int losses = drive(r, 300000, 9000, 0, [&] {
+        if (r.now >= next_frame) {
+            h.frame(video, f.data(), f.size(), seq++);
+            next_frame = r.now + 9000;
+        }
+    });
+    const std::string st = r.svc->server().status_text(r.now);
+    ok(("late content: heavy quarantined, waze and theme never struck (" + std::to_string(losses) + " losses)")
+           .c_str(),
+       has(st, "loss guard: heavy quarantined") && !has(st, "loss guard: waze") && !has(st, "loss guard: theme") &&
+           w.quarantine.empty() && t.quarantine.empty() && losses <= 5);
+}
+
 static void loss_guard()
 {
     loss_guard_two_apps("panel", false);
     loss_guard_two_apps("map", false);
     loss_guard_two_apps("panel", true);
     loss_guard_two_apps("map", false, true);
+    loss_guard_parked_turn();
+    loss_guard_late_content();
 
     {
         Rig r;

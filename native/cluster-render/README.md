@@ -362,10 +362,10 @@ app off the display so the loop ends, while the other apps keep drawing:
 
 - **Suspects.** When the display service goes away, an app is a suspect
   when, within `loss_guard_window_ms` (10 s) before it, a target it has
-  layers on was mapped (or fetched for a preload), or it made or showed
-  something on a target asked for: a layer, asset, canvas, font or scene
-  made, a layer set visible or preloaded, a mesh part or geometry, a scene
-  edit, a layer's first frame.
+  layers on was mapped (or fetched for a preload), or it made a layer,
+  asset, canvas or scene on a target asked for, or sent a layer's first
+  content. Every target is mapped again when the display service comes
+  back, so a loop always has suspects.
 - **Strikes.** The display service back within `loss_guard_ignition_ms`
   (3 min) is a strike against a lone suspect. With two or more suspects no
   one is struck.
@@ -373,11 +373,14 @@ app off the display so the loop ends, while the other apps keep drawing:
   at a time: the first (fewest strikes, then the one connected first) keeps
   its connection; every other app's connections close, so their layers
   leave the scenes, and their reconnects are not answered until their
-  turn. The next app's turn comes once the one before has been up longer
-  than the window, its targets shown and none of its layers waiting for
-  its first frame, or after 30 s. A loss meanwhile strikes only the app let
-  in last. A loss with no suspect (the KOMBI restarting by itself) changes
-  nothing.
+  turn. The next app's turn comes once the one before has had its content
+  on the display (each target it wants shown, no layer waiting for its
+  first frame) longer than the window, or at the latest after 30 s (20 s
+  past the window when that is longer). A loss meanwhile can strike only
+  the app let in last, or one whose turn ended before its targets were
+  shown; two of them in the window strike nobody. A loss with no suspect
+  (the KOMBI restarting by itself) strikes nobody and leaves every app
+  connected.
 - **Quarantine.** `loss_guard_strikes` (2) strikes within
   `loss_guard_span_ms` (10 min) quarantine the app until the next ignition
   cycle or service start: its connections close, and its reconnects get a
@@ -386,8 +389,9 @@ app off the display so the loop ends, while the other apps keep drawing:
   `cluster-render status` lists strikes, quarantines and the apps waiting
   their turn.
 - **Ignition cycle.** The display service away `loss_guard_ignition_ms` or
-  more (counted across a suspend of the head unit) forgets every strike,
-  ends every quarantine and lets every app back at once.
+  more, or the head unit asleep that long, forgets every strike, ends every
+  quarantine and lets every app back at once. What came before a sleep is
+  never a suspect.
 - Nothing is kept on disk. `loss_guard_window_ms = 0` or
   `loss_guard_strikes = 0` turns the guard off. iDrive 8's DCSM never
   reports going away, so the guard only acts on iDrive 7.

@@ -225,6 +225,7 @@ class ClusterRender extends EventEmitter {
         this.sock = null;
         this.ready = false;
         this._releaseFpsCap();
+        this._releaseQuarantine();
     }
 
     _open() {
@@ -253,10 +254,7 @@ class ClusterRender extends EventEmitter {
             this.connected = false;
             this.pendingFrames.clear();
             this._releaseFpsCap();
-            if (this.quarantine) {
-                this.quarantine = '';
-                this.emit('quarantine', '');
-            }
+            this._releaseQuarantine();
             if (wasReady) this.emit('disconnected');
             if (this.closed) return;
             const ms = BACKOFF_MS[Math.min(this.backoff, BACKOFF_MS.length - 1)];
@@ -394,6 +392,13 @@ class ClusterRender extends EventEmitter {
         this.fpsCap = 0;
         this.fpsCapApp = '';
         this.emit('fps_cap', 0, '');
+    }
+
+    /* The connection gone: the quarantine it told of goes with it. */
+    _releaseQuarantine() {
+        if (!this.quarantine) return;
+        this.quarantine = '';
+        this.emit('quarantine', '');
     }
 
     _send(obj) {
