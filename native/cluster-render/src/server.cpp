@@ -25,6 +25,19 @@ namespace crs {
 
 namespace {
 
+/* CLOCK_BOOTTIME, which goes on through a suspend; the loop's clock does
+ * not. */
+int64_t boot_ms()
+{
+#ifdef CLOCK_BOOTTIME
+    struct timespec ts;
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0)
+        return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+    return -1;
+}
+
+
 /* Non-blocking and close-on-exec, the portable way (the host tests run on
  * macOS). */
 void nonblocking(int fd)
@@ -481,6 +494,7 @@ bool layer_params(const cr::Json &j, LayerParams *p, std::string *err)
 Server::Server(Compositor *comp, SlotManager *slots, const std::string &backend)
     : comp_(comp), slots_(slots), backend_(backend)
 {
+    boot_clock = boot_ms;
 }
 
 Server::~Server()
@@ -608,18 +622,6 @@ void Server::drop_client(size_t i)
 
 namespace {
 
-/* CLOCK_BOOTTIME, which goes on through a suspend; the loop's clock does
- * not. */
-int64_t boot_ms()
-{
-#ifdef CLOCK_BOOTTIME
-    struct timespec ts;
-    if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0)
-        return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-#endif
-    return -1;
-}
-
 /* A turn ends at the latest this long (or 20 s past the window, when that is
  * longer) after the app was let in, so an app that never comes back or whose
  * target never shows holds up no other. */
@@ -633,6 +635,22 @@ std::vector<int> Server::targets_of(const Client &c) const
     for (const auto &kv : c.refs) {
         const Layer *l = comp_->layer(c.id, kv.second);
         const int t = l ? l->target() : comp_->scene_target(kv.second);
+        if (t >= 0 && (size_t)t < on.size())
+            on[t] = true;
+    }
+    std::vector<int> out;
+    for (size_t t = 0; t < on.size(); t++)
+        if (on[t])
+            out.push_back((int)t);
+    return out;
+}
+
+std::vector<int> Server::targets_drawn(const Client &c) const
+{
+    std::vector<bool> on(slots_->targets().size(), false);
+    for (const auto &kv : c.refs) {
+        const Layer *l = comp_->layer(c.id, kv.second);
+        const int t = l ? (l->params.visible ? l->target() : -1) : comp_->scene_target(kv.second);
         if (t >= 0 && (size_t)t < on.size())
             on[t] = true;
     }
@@ -689,7 +707,8 @@ void Server::on_display(bool up, int64_t now_ms)
         /* Each app's closest event within the window: a layer, asset,
          * canvas or scene made, or a layer's first content, on a target
          * asked for (so it reached the display), or the mapping, since the
-         * display service last came back, of a target it has content on. */
+         * display service last came back, of a target it draws on (a
+         * visible layer or a scene there). */
         const int64_t window = guard_.config().window_ms;
         std::map<std::string, LossGuard::Suspect> by_app;
         for (const Client &c : clients_) {
@@ -707,7 +726,7 @@ void Server::on_display(bool up, int64_t now_ms)
                     s.what = "a change on " + slots_->targets()[kv.first].name;
                 }
             }
-            for (int t : targets_of(c)) {
+            for (int t : targets_drawn(c)) {
                 const int64_t m = slots_->mapping_ms(t);
                 const int64_t after = now_ms - m;
                 if (m >= back_ms_ && m > woke_ms_ && after >= 0 && after <= window &&
@@ -727,25 +746,24 @@ void Server::on_display(bool up, int64_t now_ms)
             for (const auto &kv : by_app)
                 suspects.push_back(kv.second);
         gone_ms_ = now_ms;
-        gone_boot_ms_ = boot_clock ? boot_clock() : boot_ms();
-        /* One at a time: the candidates are the app let in last, those
-         * whose turn ended before their content was shown, and those let in
-         * before that made something since this turn began. */
+        gone_boot_ms_ = boot_clock();
+        /* One at a time: the candidates, let in latest first, are the app
+         * let in last, those let in before that made something within the
+         * window, and those whose turn ended before their content was
+         * shown. */
         std::vector<std::string> candidates;
         if (staggering_) {
-            candidates = unsettled_;
             if (!turn_.empty())
                 candidates.push_back(turn_);
-            for (const Client &c : clients_) {
-                const std::string app = app_key(c);
-                if (c.closing || c.parked || !c.greeted ||
-                    std::find(candidates.begin(), candidates.end(), app) != candidates.end())
-                    continue;
-                for (const auto &kv : c.events)
-                    if (kv.second >= turn_ms_) {
-                        candidates.push_back(app);
-                        break;
-                    }
+            for (auto a = let_in_.rbegin(); a != let_in_.rend(); ++a) {
+                bool made = false;
+                for (const Client &c : clients_)
+                    if (!c.closing && !c.parked && c.greeted && app_key(c) == *a)
+                        for (const auto &kv : c.events)
+                            made = made || now_ms - kv.second <= window;
+                const bool unsettled = std::find(unsettled_.begin(), unsettled_.end(), *a) != unsettled_.end();
+                if ((made || unsettled) && std::find(candidates.begin(), candidates.end(), *a) == candidates.end())
+                    candidates.push_back(*a);
             }
         }
         guard_.gone(suspects, candidates, now_ms);
@@ -755,7 +773,7 @@ void Server::on_display(bool up, int64_t now_ms)
     if (!guard_.away())
         return;
     int64_t away = now_ms - gone_ms_;
-    const int64_t boot = boot_clock ? boot_clock() : boot_ms();
+    const int64_t boot = boot_clock();
     if (boot >= 0 && gone_boot_ms_ >= 0 && boot - gone_boot_ms_ > away)
         away = boot - gone_boot_ms_;
     const LossGuard::Verdict v = guard_.back(away);
@@ -789,7 +807,7 @@ void Server::let_all_back(const std::vector<std::string> &released)
 
 bool Server::slept(int64_t now_ms)
 {
-    const int64_t boot = boot_clock ? boot_clock() : boot_ms();
+    const int64_t boot = boot_clock();
     const int64_t gap = boot >= 0 && tick_boot_ms_ >= 0 ? (boot - tick_boot_ms_) - (now_ms - tick_ms_) : 0;
     tick_ms_ = now_ms;
     tick_boot_ms_ = boot;
@@ -885,11 +903,11 @@ bool Server::turn_ready(int64_t *last_mapping) const
         for (const auto &kv : c.refs)
             if (comp_->layer(c.id, kv.second) && comp_->state(kv.second, &why) == LayerState::Stalled)
                 return false;
-        for (int t : targets_of(c)) {
+        for (int t : targets_drawn(c)) {
             const TargetState st = slots_->status(t).state;
             if (st == TargetState::Loading || (slots_->wanted(t) && st != TargetState::Shown))
                 return false;
-            draws = draws || slots_->wanted(t);
+            draws = draws || st == TargetState::Shown;
             const int64_t m = slots_->mapping_ms(t);
             if (m >= back_ms_)
                 *last_mapping = std::max(*last_mapping, m);

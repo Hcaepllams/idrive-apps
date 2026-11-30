@@ -48,22 +48,23 @@ LossGuard::Verdict LossGuard::back(int64_t away_ms)
             if (std::find(candidates.begin(), candidates.end(), s.app) != candidates.end())
                 in.push_back(s);
         if (in.empty() && !suspects.empty())
-            log_info("loss guard: the display service went away while the apps came back one at a time, none of "
-                     "those let in last in the window: no strike");
+            log_info("loss guard: the display service went away while the apps came back one at a time, no "
+                     "candidate in the window: no strike");
         suspects.swap(in);
         if (suspects.size() > 1 && ++ambiguous_ >= 2) {
             /* The second in a row: the one whose event came last before the
-             * loss (each, when they came at once), so the loop ends. */
+             * loss, of those at once the one let in latest, so the loop
+             * ends. */
             ambiguous_ = 0;
-            int64_t closest = suspects[0].after_ms;
-            for (const Suspect &s : suspects)
-                closest = std::min(closest, s.after_ms);
-            log_warn("loss guard: the display service went away a second time in a row with more than one app let "
-                     "in last in the window: the one %lld ms after its event struck",
-                     (long long)closest);
-            for (const Suspect &s : suspects)
-                if (s.after_ms == closest)
-                    strike(s, gone_ms, away_ms, &v);
+            const Suspect *pick = nullptr;
+            for (const std::string &app : candidates)
+                for (const Suspect &s : suspects)
+                    if (s.app == app && (!pick || s.after_ms < pick->after_ms))
+                        pick = &s;
+            log_warn("loss guard: the display service went away a second time in a row with more than one "
+                     "candidate in the window: %s, %lld ms after its event, struck",
+                     pick->app.c_str(), (long long)pick->after_ms);
+            strike(*pick, gone_ms, away_ms, &v);
             return v;
         }
         if (suspects.size() <= 1)

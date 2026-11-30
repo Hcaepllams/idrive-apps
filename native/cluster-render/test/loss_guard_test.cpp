@@ -5,7 +5,8 @@
  * suspects no strike; while the apps come back one at a time only a
  * candidate (the app let in last, or one let in before its targets were
  * shown) struck, nobody when none is in the window or two are, the one
- * whose event came last when two are a second time in a row; suspects
+ * whose event came last (or let in latest) when two are a second time in a
+ * row; suspects
  * past the window left out; strikes older than the span not counted and
  * expired; an absence of ignition_ms or more no strike, every strike
  * forgotten and every quarantine ended; a second gone() before back()
@@ -84,8 +85,9 @@ int main()
         ok("its second: quarantined, waze never", g.quarantined("heavy") && !g.quarantined("waze"));
     }
     {
-        /* Two candidates in the window twice in a row: each struck at the
-         * second, so the loop ends whatever the order. */
+        /* Two candidates in the window twice in a row: at the second, the
+         * one whose event came last struck (of two at once, the first
+         * candidate, the one let in latest), so the loop ends. */
         LossGuard g;
         loss(g, {sus("late", 3000), sus("waze", 2000)}, 1000000, 9000, {"waze", "late"});
         ok("two candidates in the window: no strike the first time",
@@ -93,9 +95,10 @@ int main()
         loss(g, {sus("late", 3000), sus("waze", 2000)}, 1030000, 9000, {"waze", "late"});
         ok("  the second time in a row: the one whose event came last struck",
            g.strikes("waze", 1030000) == 1 && g.strikes("late", 1030000) == 0);
-        loss(g, {sus("late", 2000), sus("waze", 2000)}, 1060000, 9000, {"waze", "late"});
-        loss(g, {sus("late", 2000), sus("waze", 2000)}, 1070000, 9000, {"waze", "late"});
-        ok("  events at once: each struck", g.quarantined("waze") && g.strikes("late", 1070000) == 1);
+        loss(g, {sus("late", 2000), sus("waze", 2000)}, 1060000, 9000, {"late", "waze"});
+        loss(g, {sus("late", 2000), sus("waze", 2000)}, 1070000, 9000, {"late", "waze"});
+        ok("  events at once: the candidate let in latest struck, the other not",
+           g.strikes("late", 1070000) == 1 && g.strikes("waze", 1070000) == 1 && !g.quarantined("waze"));
         loss(g, {sus("late", 2000), sus("theme", 3000)}, 1080000, 9000, {"theme", "late"});
         loss(g, {sus("late", 1000)}, 1090000, 9000, {"theme"});
         loss(g, {sus("late", 2000), sus("theme", 3000)}, 1100000, 9000, {"theme", "late"});
@@ -112,10 +115,10 @@ int main()
     {
         LossGuard g;
         loss(g, {sus("heavy", 2000)}, 1000000);
-        loss(g, {sus("heavy", 2000)}, 1000000 + 300001);
+        loss(g, {sus("heavy", 2000)}, 1000000 + 600001);
         ok("strikes more than the span apart: never quarantined", !g.quarantined("heavy") &&
-                                                                      g.strikes("heavy", 1000000 + 300001) == 1);
-        g.expire(1000000 + 300001 + 300001);
+                                                                      g.strikes("heavy", 1000000 + 600001) == 1);
+        g.expire(1000000 + 600001 + 600001);
         ok("a strike past the span: expired", g.status_text().empty());
     }
     {

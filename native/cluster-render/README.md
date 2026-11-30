@@ -361,10 +361,10 @@ layers are mapped again. The loss guard (`src/loss_guard.h`) keeps such an
 app off the display so the loop ends, while the other apps keep drawing:
 
 - **Suspects.** When the display service goes away, an app is a suspect
-  when, within `loss_guard_window_ms` (10 s) before it, a target it has
-  layers on was mapped (or fetched for a preload), or it made a layer,
-  asset, canvas or scene on a target asked for, or sent a layer's first
-  content. Every target is mapped again when the display service comes
+  when, within `loss_guard_window_ms` (10 s) before it, a target it draws
+  on (a visible layer or a scene) was mapped (or fetched for a preload), or
+  it made a layer, asset, canvas or scene on a target asked for, or sent a
+  layer's first content. Every target is mapped again when the display service comes
   back, so a loop always has suspects.
 - **Strikes.** The display service back within `loss_guard_ignition_ms`
   (2 min) is a strike against a lone suspect. With two or more suspects no
@@ -374,18 +374,18 @@ app off the display so the loop ends, while the other apps keep drawing:
   its connection; every other app's connections close, so their layers
   leave the scenes, and their reconnects are not answered until their
   turn. The next app's turn comes once the one before has had its content
-  on the display (drawing on a target, each target it wants shown, no layer
-  waiting for its first frame) longer than the window, or at the latest
+  on the display (a visible layer shown, each target it wants shown, no
+  layer waiting for its first frame) longer than the window, or at the latest
   after 30 s (20 s past the window when that is longer). A loss meanwhile
-  can strike only the app let in last, one whose turn ended before its
-  content was shown, or one let in before that made something since that
-  turn began. Two of them in the window strike nobody; a second such loss
-  in a row strikes the one whose event came last before it, so the loop
-  ends. A loss with no suspect
+  can strike only the app let in last, one let in before that which made
+  something within the window, or one whose turn ended before its content
+  was shown. Two of them in the window strike nobody; a second such loss in
+  a row strikes the one whose event came last before it (of two at once,
+  the one let in later), so the loop ends. A loss with no suspect
   (the KOMBI restarting by itself) strikes nobody and leaves every app
   connected.
 - **Quarantine.** `loss_guard_strikes` (2) strikes within
-  `loss_guard_span_ms` (5 min) quarantine the app until the next ignition
+  `loss_guard_span_ms` (10 min) quarantine the app until the next ignition
   cycle or service start: its connections close, and its reconnects get a
   `quarantine` event with the reason in place of the hello, and nothing they
   send reaches the display. One log line names the app and the timings;

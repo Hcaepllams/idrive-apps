@@ -72,7 +72,7 @@ public:
     void tick(int64_t now_ms);
     /* Milliseconds until tick() has work; -1: none. */
     int64_t wake_in_ms(int64_t now_ms) const;
-    /* CLOCK_BOOTTIME in ms, for host tests; unset: the kernel's. */
+    /* CLOCK_BOOTTIME in ms (-1: none); host tests set their own. */
     std::function<int64_t()> boot_clock;
 
 private:
@@ -176,6 +176,8 @@ private:
     static std::string app_key(const Client &c) { return c.app.empty() ? std::string("?") : c.app; }
     /* The targets c has layers or scene content on. */
     std::vector<int> targets_of(const Client &c) const;
+    /* The targets c draws on: a visible layer or scene content there. */
+    std::vector<int> targets_drawn(const Client &c) const;
     /* c made or showed something on target now. */
     void note(Client &c, int target, int64_t now_ms);
     /* At c's first op: parks it while its app waits its turn or is

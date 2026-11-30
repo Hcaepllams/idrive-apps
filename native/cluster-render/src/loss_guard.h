@@ -16,10 +16,11 @@
  * - When it comes back (back()) after less than ignition_ms, one suspect is
  *   struck. Two or more strike nobody: the server then lets the apps back
  *   one at a time (server.h), and a loss while it does so can only strike
- *   the app let in last or one let in before its targets were shown (the
- *   candidates), the others having been up longer than the window. Two
- *   candidates in the window strike nobody the first time; at the second
- *   such loss in a row the one whose event came last before it is struck.
+ *   a candidate: the app let in last, one let in before that with an event
+ *   in the window, or one whose turn ended before its content was shown.
+ *   Two candidates in the window strike nobody the first time; at the
+ *   second such loss in a row the one whose event came last before it (of
+ *   those at once, the one let in latest) is struck.
  * - An absence of ignition_ms or more is an ignition cycle: no strike,
  *   every strike forgotten, every quarantine ended.
  * - `strikes` strikes against one app within span_ms quarantine it until
@@ -40,7 +41,7 @@ namespace crs {
 struct LossGuardConfig {
     int64_t window_ms = 10000;      /* an event this long before the loss: a suspect */
     int strikes = 2;                /* this many within span_ms quarantine */
-    int64_t span_ms = 300000;
+    int64_t span_ms = 600000;
     int64_t ignition_ms = 120000;   /* away at least this long: an ignition cycle */
 };
 
@@ -59,9 +60,9 @@ public:
     };
     /* The display service went away at now_ms after suspects (one each
      * app; those past window_ms are left out); candidates: while the apps
-     * come back one at a time, the only apps that may be struck (the one
-     * let in last and those let in before their targets were shown), empty:
-     * any. Kept for back(); a second gone() before it is ignored. */
+     * come back one at a time, the only apps that may be struck, let in
+     * latest first; empty: any. Kept for back(); a second gone() before it
+     * is ignored. */
     void gone(const std::vector<Suspect> &suspects, const std::vector<std::string> &candidates, int64_t now_ms);
     bool away() const { return gone_ms_ >= 0; }
 
@@ -110,8 +111,8 @@ private:
     std::vector<Suspect> suspects_;
     std::vector<std::string> candidates_;
     /* Losses in a row with more than one candidate in the window, while the
-     * apps come back one at a time: at the second, the one whose event
-     * came last is struck, so the loop ends whatever the order. */
+     * apps come back one at a time: at the second, one of them is struck,
+     * so the loop ends whatever the order. */
     int ambiguous_ = 0;
     int64_t gone_ms_ = -1;   /* -1: the display service is not gone */
     uint64_t gen_ = 0;

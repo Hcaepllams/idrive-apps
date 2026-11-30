@@ -56,7 +56,8 @@
  * target parked through its turn and shown during another app's, which is
  * never struck; three apps, the heavy one's content late in its turn; a
  * restart 2.8 s after the heavy layer shows, and one away 60 s; an app whose
- * heavy layer comes after its turn's cap; a suspend between the mapping and
+ * heavy layer comes after its turn's cap, ahead of waze; waze with only a
+ * hidden layer beside the heavy app; a suspend between the mapping and
  * the loss, and one ending a quarantine; a drop
  * long after the last mapping leaving every app connected (loss_guard). */
 #include <fcntl.h>
@@ -689,12 +690,39 @@ static void loss_guard_two_apps(const std::string &heavy_target, bool boot_hold,
     crash_ms = kKombiMs;
 }
 
-/* An app whose heavy layer comes 35 s after each connect, past its turn's
- * 30 s cap: waze is never struck. */
+/* waze with only a hidden layer on the map (no phone yet) beside a heavy
+ * app there: waze is never a suspect of the map's mapping and never struck;
+ * its layer shown afterwards draws. */
+static void loss_guard_hidden_waze()
+{
+    Rig r;
+    cr::Client w("waze", r.path), h("heavy", r.path);
+    r.clients = {&w, &h};
+    r.pump(50);
+    cr::LayerOptions lo;
+    lo.target = "map";
+    lo.z = 1;
+    lo.visible = false;
+    lo.contend = true;
+    const uint32_t wl = w.effect(lo, cr::EffectOptions{"#version 100\nvoid main(){gl_FragColor=vec4(1.0);}", "", 0});
+    effect_on(h, "map", kHeavyZ);
+    const int losses = drive(r, 240000);
+    const std::string st = r.svc->server().status_text(r.now);
+    ok(("hidden waze: heavy quarantined, waze never struck (" + std::to_string(losses) + " losses)").c_str(),
+       has(st, "loss guard: heavy quarantined") && !has(st, "loss guard: waze") && w.quarantine.empty());
+    lo.visible = true;
+    w.set(wl, lo);
+    r.pump(3000);
+    ok("  its layer shown then: the map shown", r.svc->slots().status(0).state == TargetState::Shown);
+}
+
+/* Three apps: theme (first), late (its heavy layer 35 s after each connect,
+ * past its turn's 30 s cap) and waze, theme and waze drawing from 30 s:
+ * late's layer comes during waze's turn, and waze is never struck. */
 static void loss_guard_late_app()
 {
     Rig r;
-    cr::Client l("late", r.path), w("waze", r.path);
+    cr::Client t("theme", r.path), l("late", r.path), w("waze", r.path);
     int64_t ready_at = -1;
     uint32_t ref = 0;
     l.on_ready = [&] {
@@ -703,16 +731,25 @@ static void loss_guard_late_app()
         ref = 0;
         ready_at = r.now;
     };
-    r.clients = {&l, &w};
+    r.clients = {&t, &l, &w};
     r.pump(50);
-    effect_on(w, "map", 1);
-    const int losses = drive(r, 400000, 9000, 0, [&] {
+    const int64_t start = r.now;
+    bool others = false;
+    const int losses = drive(r, 600000, 9000, 0, [&] {
+        if (!others && r.now - start >= 30000) {
+            others = true;
+            effect_on(t, "hud", 2);
+            effect_on(w, "map", 1);
+        }
         if (l.connected() && !ref && ready_at >= 0 && r.now - ready_at >= 35000)
             ref = effect_on(l, "panel", kHeavyZ);
     });
     const std::string st = r.svc->server().status_text(r.now);
-    ok(("late heavy app: quarantined, waze never struck (" + std::to_string(losses) + " losses)").c_str(),
-       has(st, "loss guard: late quarantined") && !has(st, "loss guard: waze") && w.quarantine.empty());
+    ok(("late heavy app ahead of waze: late quarantined, waze and theme never struck (" + std::to_string(losses) +
+        " losses)")
+           .c_str(),
+       has(st, "loss guard: late quarantined") && !has(st, "loss guard: waze") && !has(st, "loss guard: theme") &&
+           w.quarantine.empty() && t.quarantine.empty());
 }
 
 /* The head unit asleep 4 h between an app's mapping and the display
@@ -816,6 +853,7 @@ static void loss_guard()
     loss_guard_parked_turn();
     loss_guard_late_content();
     loss_guard_late_app();
+    loss_guard_hidden_waze();
     loss_guard_sleep();
 
     {
