@@ -54,7 +54,10 @@
  * quarantined, on its own, beside another app on another target or on the
  * same one, with the boot hold, and let back by an ignition cycle; its
  * target parked through its turn and shown during another app's, which is
- * never struck; three apps, the heavy one's content late in its turn; a drop
+ * never struck; three apps, the heavy one's content late in its turn; a
+ * restart 2.8 s after the heavy layer shows, and one away 60 s; an app whose
+ * heavy layer comes after its turn's cap; a suspend between the mapping and
+ * the loss, and one ending a quarantine; a drop
  * long after the last mapping leaving every app connected (loss_guard). */
 #include <fcntl.h>
 #include <poll.h>
@@ -600,6 +603,8 @@ static bool heavy_made(Rig &r)
 
 /* Runs ms of the drive on the KOMBI above, up to max_losses restarts (0:
  * any); the restarts it made. */
+static int64_t crash_ms = kKombiMs;   /* the KOMBI restarts this long after it shows a heavy layer */
+
 static int drive(Rig &r, int64_t ms, int64_t away_ms = 9000, int max_losses = 0,
                  const std::function<void()> &each = nullptr)
 {
@@ -615,7 +620,7 @@ static int drive(Rig &r, int64_t ms, int64_t away_ms = 9000, int max_losses = 0,
         }
         if (since < 0)
             since = r.now;
-        if (r.now - since < kKombiMs)
+        if (r.now - since < crash_ms)
             continue;
         losses++;
         since = -1;
@@ -638,10 +643,13 @@ static uint32_t effect_on(cr::Client &c, const std::string &target, int32_t z)
 
 /* waze draws on map, heavy on heavy_target (map or panel), both started
  * together, heavy connected first or second. */
-static void loss_guard_two_apps(const std::string &heavy_target, bool boot_hold, bool heavy_first = false)
+static void loss_guard_two_apps(const std::string &heavy_target, bool boot_hold, bool heavy_first = false,
+                                int64_t crash = kKombiMs, int64_t away = 9000)
 {
     const std::string name = "two apps, heavy on " + heavy_target + (boot_hold ? ", boot hold" : "") +
-                             (heavy_first ? ", heavy first" : "") + ": ";
+                             (heavy_first ? ", heavy first" : "") + ", restart " + std::to_string(crash) +
+                             " ms after it is shown, away " + std::to_string(away / 1000) + " s: ";
+    crash_ms = crash;
     Rig r;
     r.port.has_table = boot_hold;
     cr::Client w("waze", r.path), h("heavy", r.path);
@@ -659,7 +667,7 @@ static void loss_guard_two_apps(const std::string &heavy_target, bool boot_hold,
     r.pump(50);
     effect_on(w, "map", 1);
     effect_on(h, heavy_target, kHeavyZ);
-    const int losses = drive(r, 240000);
+    const int losses = drive(r, 240000 + 6 * away, away);
     const std::string st = r.svc->server().status_text(r.now);
     ok((name + "the loop ends after 3 losses (" + std::to_string(losses) + ")").c_str(), losses == 3);
     ok((name + "heavy quarantined and told why; its layers gone").c_str(),
@@ -678,6 +686,61 @@ static void loss_guard_two_apps(const std::string &heavy_target, bool boot_hold,
     r.pump(1500, 50);
     ok((name + "an ignition cycle lets heavy back").c_str(),
        h.quarantine.empty() && heavy_made(r) && !has(r.svc->server().status_text(r.now), "loss guard: heavy"));
+    crash_ms = kKombiMs;
+}
+
+/* An app whose heavy layer comes 35 s after each connect, past its turn's
+ * 30 s cap: waze is never struck. */
+static void loss_guard_late_app()
+{
+    Rig r;
+    cr::Client l("late", r.path), w("waze", r.path);
+    int64_t ready_at = -1;
+    uint32_t ref = 0;
+    l.on_ready = [&] {
+        if (ref)
+            l.drop(ref);   /* made again by the client: it comes late each time */
+        ref = 0;
+        ready_at = r.now;
+    };
+    r.clients = {&l, &w};
+    r.pump(50);
+    effect_on(w, "map", 1);
+    const int losses = drive(r, 400000, 9000, 0, [&] {
+        if (l.connected() && !ref && ready_at >= 0 && r.now - ready_at >= 35000)
+            ref = effect_on(l, "panel", kHeavyZ);
+    });
+    const std::string st = r.svc->server().status_text(r.now);
+    ok(("late heavy app: quarantined, waze never struck (" + std::to_string(losses) + " losses)").c_str(),
+       has(st, "loss guard: late quarantined") && !has(st, "loss guard: waze") && w.quarantine.empty());
+}
+
+/* The head unit asleep 4 h between an app's mapping and the display
+ * service going away (CLOCK_BOOTTIME on, the loop's clock not): no
+ * suspect, and the sleep ends a quarantine. */
+static void loss_guard_sleep()
+{
+    Rig r;
+    int64_t boot = 1000000;
+    r.svc->server().boot_clock = [&] { return boot + r.now; };
+    cr::Client h("heavy", r.path);
+    r.clients = {&h};
+    r.pump(50);
+    effect_on(h, "panel", kHeavyZ);
+    r.pump(1500);
+    boot += 4 * 3600 * 1000;
+    r.port.watchdog();
+    r.port.set_up(false);
+    r.pump(9000, 50);
+    r.port.set_up(true);
+    r.pump(3000);
+    ok("asleep between the mapping and the loss: no strike",
+       !has(r.svc->server().status_text(r.now), "loss guard: heavy"));
+    const int losses = drive(r, 60000);
+    ok("then quarantined by its losses", losses == 2 && !h.quarantine.empty());
+    boot += 3 * 60 * 1000;
+    r.pump(1500, 50);
+    ok("a sleep of ignition_ms or more ends the quarantine", h.quarantine.empty() && heavy_made(r));
 }
 
 /* heavy's panel parked behind the stock HMI's content through its turn,
@@ -748,8 +811,12 @@ static void loss_guard()
     loss_guard_two_apps("map", false);
     loss_guard_two_apps("panel", true);
     loss_guard_two_apps("map", false, true);
+    loss_guard_two_apps("panel", true, false, 2800, 9000);
+    loss_guard_two_apps("panel", true, false, 2000, 60000);
     loss_guard_parked_turn();
     loss_guard_late_content();
+    loss_guard_late_app();
+    loss_guard_sleep();
 
     {
         Rig r;

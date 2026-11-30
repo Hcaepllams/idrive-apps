@@ -72,6 +72,8 @@ public:
     void tick(int64_t now_ms);
     /* Milliseconds until tick() has work; -1: none. */
     int64_t wake_in_ms(int64_t now_ms) const;
+    /* CLOCK_BOOTTIME in ms, for host tests; unset: the kernel's. */
+    std::function<int64_t()> boot_clock;
 
 private:
     struct Client {

@@ -51,6 +51,25 @@ LossGuard::Verdict LossGuard::back(int64_t away_ms)
             log_info("loss guard: the display service went away while the apps came back one at a time, none of "
                      "those let in last in the window: no strike");
         suspects.swap(in);
+        if (suspects.size() > 1 && ++ambiguous_ >= 2) {
+            /* The second in a row: the one whose event came last before the
+             * loss (each, when they came at once), so the loop ends. */
+            ambiguous_ = 0;
+            int64_t closest = suspects[0].after_ms;
+            for (const Suspect &s : suspects)
+                closest = std::min(closest, s.after_ms);
+            log_warn("loss guard: the display service went away a second time in a row with more than one app let "
+                     "in last in the window: the one %lld ms after its event struck",
+                     (long long)closest);
+            for (const Suspect &s : suspects)
+                if (s.after_ms == closest)
+                    strike(s, gone_ms, away_ms, &v);
+            return v;
+        }
+        if (suspects.size() <= 1)
+            ambiguous_ = 0;
+    } else {
+        ambiguous_ = 0;
     }
     if (suspects.size() > 1) {
         std::string who;
@@ -81,6 +100,7 @@ std::vector<std::string> LossGuard::ignition(const std::string &why)
         gen_++;
     }
     apps_.clear();
+    ambiguous_ = 0;
     return released;
 }
 

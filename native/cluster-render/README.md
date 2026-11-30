@@ -367,22 +367,25 @@ app off the display so the loop ends, while the other apps keep drawing:
   content. Every target is mapped again when the display service comes
   back, so a loop always has suspects.
 - **Strikes.** The display service back within `loss_guard_ignition_ms`
-  (3 min) is a strike against a lone suspect. With two or more suspects no
+  (2 min) is a strike against a lone suspect. With two or more suspects no
   one is struck.
 - **One at a time.** After a loss with any suspect, the apps come back one
   at a time: the first (fewest strikes, then the one connected first) keeps
   its connection; every other app's connections close, so their layers
   leave the scenes, and their reconnects are not answered until their
   turn. The next app's turn comes once the one before has had its content
-  on the display (each target it wants shown, no layer waiting for its
-  first frame) longer than the window, or at the latest after 30 s (20 s
-  past the window when that is longer). A loss meanwhile can strike only
-  the app let in last, or one whose turn ended before its targets were
-  shown; two of them in the window strike nobody. A loss with no suspect
+  on the display (drawing on a target, each target it wants shown, no layer
+  waiting for its first frame) longer than the window, or at the latest
+  after 30 s (20 s past the window when that is longer). A loss meanwhile
+  can strike only the app let in last, one whose turn ended before its
+  content was shown, or one let in before that made something since that
+  turn began. Two of them in the window strike nobody; a second such loss
+  in a row strikes the one whose event came last before it, so the loop
+  ends. A loss with no suspect
   (the KOMBI restarting by itself) strikes nobody and leaves every app
   connected.
 - **Quarantine.** `loss_guard_strikes` (2) strikes within
-  `loss_guard_span_ms` (10 min) quarantine the app until the next ignition
+  `loss_guard_span_ms` (5 min) quarantine the app until the next ignition
   cycle or service start: its connections close, and its reconnects get a
   `quarantine` event with the reason in place of the hello, and nothing they
   send reaches the display. One log line names the app and the timings;
