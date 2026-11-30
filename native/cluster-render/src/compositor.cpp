@@ -230,9 +230,13 @@ uint64_t Compositor::memory() const
     return bytes;
 }
 
+const char *const Compositor::kShaderWaitReason = "a new shader waits its turn on the display";
+
 int Compositor::compile(const std::string &vs, const std::string &fs, std::string *err)
 {
     const int fx = gpu_->effect(vs.c_str(), fs.c_str(), err);
+    if (fx)
+        fx_hash_[fx] = std::hash<std::string>()(vs + '\0' + fs);
     std::vector<EffectInput> in;
     if (fx && gpu_->inputs(fx, &in)) {
         std::map<std::string, EffectInput> &known = inputs_[fx];
@@ -245,6 +249,7 @@ int Compositor::compile(const std::string &vs, const std::string &fs, std::strin
 void Compositor::drop_effect(int fx)
 {
     inputs_.erase(fx);
+    fx_hash_.erase(fx);
     gpu_->drop_effect(fx);
 }
 
@@ -320,11 +325,72 @@ void Compositor::apply_binds(Entry &e)
     t.dirty = true;
 }
 
+bool Compositor::shaders_go(const Entry &e)
+{
+    if (shader_pace_ms_ <= 0)
+        return true;
+    std::vector<int> fxs;
+    if (e.effect)
+        fxs.push_back(e.effect);
+    if (e.layer->layer_kind() == LayerKind::Mesh)
+        for (int fx : static_cast<const MeshLayer *>(e.layer.get())->effects())
+            fxs.push_back(fx);
+    std::set<size_t> fresh;
+    for (int fx : fxs) {
+        auto h = fx_hash_.find(fx);
+        if (h != fx_hash_.end() && !fx_sent_.count(h->second))
+            fresh.insert(h->second);
+    }
+    if (fresh.empty())
+        return true;
+    if (now_ms_ < fx_next_ms_)
+        return false;
+    fx_sent_.insert(fresh.begin(), fresh.end());
+    fx_next_ms_ = now_ms_ + (int64_t)shader_pace_ms_ * (int64_t)fresh.size();
+    return true;
+}
+
+void Compositor::forget_shaders()
+{
+    fx_sent_.clear();
+    fx_next_ms_ = 0;
+}
+
+void Compositor::admit_shaders()
+{
+    if (!fx_waiting_)
+        return;
+    fx_waiting_ = false;
+    for (auto &kv : layers_) {
+        Entry &e = kv.second;
+        if (!e.fx_wait)
+            continue;
+        Target &t = targets_[e.layer->target()];
+        if (!t.graph) {
+            e.fx_wait = false;   /* attached when its scene is published */
+            continue;
+        }
+        attach(e, t);
+        if (e.layer->attached())
+            apply_binds(e);
+    }
+    for (auto &ck : canvases_)
+        for (auto &kv : ck.second.layers)
+            if (kv.second.fx_wait)
+                attach_in(kv.second, ck.second);
+    mark_arrangement_dirty();
+}
+
 void Compositor::attach(Entry &e, Target &t)
 {
     std::string err;
     e.drawn = false;
     e.order = -1;   /* arranged again: shown and ordered in the same flush */
+    if (!shaders_go(e)) {
+        e.fx_wait = fx_waiting_ = true;
+        return;
+    }
+    e.fx_wait = false;
     e.flushed = Look();
     if (e.held) {
         e.held = false;
@@ -733,6 +799,11 @@ void Compositor::attach_in(Entry &e, CanvasEntry &c)
     Target &t = targets_[e.layer->target()];
     if (!c.canvas->attached())
         return;
+    if (!shaders_go(e)) {
+        e.fx_wait = fx_waiting_ = true;
+        return;
+    }
+    e.fx_wait = false;
     std::string err;
     if (!e.layer->attach(c.canvas->graph(), now_ms_, &err)) {
         e.error = err;
@@ -2331,6 +2402,7 @@ void Compositor::fade(int ti, Target &t, int64_t now_ms)
 void Compositor::render(int64_t now_ms)
 {
     now_ms_ = now_ms;
+    admit_shaders();
     /* The HUD's share of the budget, while a target that writes from it is
      * asked for and has a layer: up to kSharePct of each refill, what it does
      * not spend going back at once. */
@@ -3175,6 +3247,8 @@ int64_t Compositor::wake_in_ms(int64_t now_ms) const
         if (w > 0 && (best < 0 || w < best))
             best = w;
     };
+    if (fx_waiting_)
+        at(std::max<int64_t>(1, fx_next_ms_ - now_ms));
     for (const auto &kv : layers_)
         if (slots_->flushing(kv.second.layer->target()))
             at(kv.second.layer->wake_in_ms(now_ms));
@@ -3257,6 +3331,10 @@ LayerState Compositor::state(uint32_t id, std::string *reason) const
         }
         if (!l.params.visible)
             return LayerState::Hidden;
+        if (e.fx_wait) {
+            *reason = kShaderWaitReason;
+            return LayerState::Waiting;
+        }
         if (!l.ready(now_ms_) || !assets_have(e))
             return LayerState::Stalled;
         if (e.drawn)
@@ -3279,6 +3357,10 @@ LayerState Compositor::state(uint32_t id, std::string *reason) const
     }
     if (!l.params.visible)
         return LayerState::Hidden;
+    if (e.fx_wait) {
+        *reason = kShaderWaitReason;
+        return LayerState::Waiting;
+    }
     if (!l.ready(now_ms_) || !assets_have(e))
         return LayerState::Stalled;
     if (layers_wait(l.target())) {

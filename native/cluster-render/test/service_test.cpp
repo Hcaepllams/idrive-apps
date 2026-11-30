@@ -59,7 +59,10 @@
  * heavy layer comes after its turn's cap, ahead of waze; waze with only a
  * hidden layer beside the heavy app; a suspend between the mapping and
  * the loss, and one ending a quarantine; a drop
- * long after the last mapping leaving every app connected (loss_guard). */
+ * long after the last mapping leaving every app connected (loss_guard).
+ * Shader pacing: new shaders one every shader_pace_ms, again after the
+ * display service came back, shared ones and pacing 0 at once
+ * (shader_pacing). */
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -840,6 +843,105 @@ static void loss_guard_late_content()
            .c_str(),
        has(st, "loss guard: heavy quarantined") && !has(st, "loss guard: waze") && !has(st, "loss guard: theme") &&
            w.quarantine.empty() && t.quarantine.empty() && losses <= 5);
+}
+
+/* Shader pacing: 60 layers with 60 shaders of their own reach the display
+ * one new shader every shader_pace_ms, the others waiting with the reason;
+ * 60 layers sharing one shader at once; after the display service went
+ * away and came back, paced again; with 0, all at once. */
+static int shown(const Events &e)
+{
+    int n = 0;
+    for (const auto &kv : e.layer)
+        n += kv.second == "shown";
+    return n;
+}
+
+static void shader_pacing()
+{
+    const auto fs = [](int i) {
+        return "#version 100\nprecision mediump float;\nvoid main(){gl_FragColor=vec4(" + std::to_string(i % 97) +
+               ".0/97.0,0.2,0.3,1.0);}";
+    };
+    {
+        Rig r;
+        cr::Client c("theme", r.path);
+        Events ec;
+        ec.wire(c);
+        r.clients = {&c};
+        r.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "panel";
+        lo.contend = true;
+        for (int i = 0; i < 60; i++) {
+            lo.x = (i % 16) * 120;
+            lo.y = (i / 16) * 90;
+            lo.w = 110;
+            lo.h = 80;
+            c.effect(lo, cr::EffectOptions{fs(i), "", 0});
+        }
+        r.pump(1000);
+        const int first = shown(ec);
+        const std::string st = r.svc->server().status_text(r.now);
+        ok(("pacing: 60 shaders of their own, 1 s in: a few shown (" + std::to_string(first) + "), the rest wait why")
+               .c_str(),
+           first >= 1 && first <= 10 && has(st, Compositor::kShaderWaitReason));
+        r.pump(8000);
+        ok(("  all shown within 60 x 125 ms (" + std::to_string(shown(ec)) + ")").c_str(), shown(ec) == 60);
+
+        r.port.watchdog();
+        r.port.set_up(false);
+        r.pump(9000, 50);
+        r.port.set_up(true);
+        r.pump(3000);
+        const int again = shown(ec);
+        ok(("  the display service back: paced again (" + std::to_string(again) + " shown 3 s in)").c_str(),
+           again < 60 && again >= 1);
+        r.pump(9000);
+        ok("  and all shown again", shown(ec) == 60);
+    }
+    {
+        Rig r;
+        cr::Client c("theme", r.path);
+        Events ec;
+        ec.wire(c);
+        r.clients = {&c};
+        r.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "panel";
+        lo.contend = true;
+        for (int i = 0; i < 60; i++) {
+            lo.x = (i % 16) * 120;
+            lo.y = (i / 16) * 90;
+            lo.w = 110;
+            lo.h = 80;
+            c.effect(lo, cr::EffectOptions{fs(1), "", 0});
+        }
+        r.pump(1000);
+        ok("pacing: 60 layers sharing one shader: all shown at once", shown(ec) == 60);
+    }
+    {
+        Rig r;
+        r.sc.shader_pace_ms = 0;
+        r.start();
+        cr::Client c("theme", r.path);
+        Events ec;
+        ec.wire(c);
+        r.clients = {&c};
+        r.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "panel";
+        lo.contend = true;
+        for (int i = 0; i < 60; i++) {
+            lo.x = (i % 16) * 120;
+            lo.y = (i / 16) * 90;
+            lo.w = 110;
+            lo.h = 80;
+            c.effect(lo, cr::EffectOptions{fs(i), "", 0});
+        }
+        r.pump(1000);
+        ok("pacing 0: 60 shaders of their own all shown at once", shown(ec) == 60);
+    }
 }
 
 static void loss_guard()
@@ -4933,6 +5035,7 @@ int main()
     hud_yield_choice();
     display_drops();
     loss_guard();
+    shader_pacing();
     repeats();
     fresh_frames();
     fresh_frames_give_way();

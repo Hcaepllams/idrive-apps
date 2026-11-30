@@ -49,7 +49,19 @@ Service::Service(Gpu *gpu, Port *port, const ServiceConfig &cfg) : cfg_(cfg), sl
     server_->set_drop_ins(cfg_.drop_ins);
     server_->set_loss_guard(cfg_.loss_guard);
     Server *server = server_.get();
-    slots_.on_display = [server](bool up, int64_t now_ms) { server->on_display(up, now_ms); };
+    comp_->set_shader_pace_ms(cfg_.shader_pace_ms);
+    /* The display service gone, its display compiles every shader again:
+     * the scenes go too, so each is published again with its new shaders
+     * paced. */
+    Compositor *comp = comp_.get();
+    SlotManager *slots = &slots_;
+    slots_.on_display = [server, comp, slots](bool up, int64_t now_ms) {
+        server->on_display(up, now_ms);
+        if (!up && comp->paces_shaders()) {
+            comp->forget_shaders();
+            slots->unpublish_all();
+        }
+    };
 #ifdef __GLIBC__
     release_memory = [] { malloc_trim(0); };
 #endif

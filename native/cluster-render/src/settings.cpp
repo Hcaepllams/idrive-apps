@@ -266,6 +266,7 @@ void define_keys(cld::Config *cfg)
     cfg->define("upload_step_kb_per_s", "500");
     cfg->define("upload_burst_ms", "250");
     cfg->define("slow_flush_ms", "150");
+    cfg->define("shader_pace_ms", "125");
     cfg->define("loss_guard_window_ms", "10000");
     cfg->define("loss_guard_strikes", "2");
     cfg->define("loss_guard_span_ms", "600000");

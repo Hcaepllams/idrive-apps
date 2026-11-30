@@ -166,6 +166,7 @@
 #define CRS_COMPOSITOR_H
 
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -238,6 +239,18 @@ public:
     /* A client's vertex or fragment shader, in bytes: compiled in the
      * render loop, so kept small. */
     static const size_t kMaxShader = 65536;
+    /* Shader pacing: the display compiles each client shader it has not
+     * had since its display service came up in its render loop, which its
+     * watchdog resets after 1.2 s (README.md "Shader pacing"). A layer
+     * bringing such a shader is attached at most one new shader every ms
+     * milliseconds, across targets, the others waiting their turn; a
+     * shader already sent goes at once. 0: no pacing. */
+    void set_shader_pace_ms(int ms) { shader_pace_ms_ = ms; }
+    bool paces_shaders() const { return shader_pace_ms_ > 0; }
+    /* The display service went away: the display compiles every shader
+     * again. */
+    void forget_shaders();
+    static const char *const kShaderWaitReason;
 
     /* The byte budget all layers share starts at the governor's cap
      * (budget.start_bps, else budget.max_bps; 0: none) and follows it
@@ -630,6 +643,9 @@ private:
         std::map<std::pair<uint32_t, std::string>, uint32_t> binds;   /* (part, sampler) -> asset */
         std::map<std::pair<uint32_t, std::string>, uint32_t> links;   /* (part, uniform) -> value */
         uint32_t font = 0;     /* a text layer's font */
+        /* A shader of it the display has not had since its display service
+         * came up waits its turn (shader pacing): not attached yet. */
+        bool fx_wait = false;
     };
     struct FontEntry {
         uint64_t owner = 0;
@@ -1007,6 +1023,19 @@ private:
     uint64_t host_serial_ = 0;
     uint64_t status_gen_ = 1;
     bool arrangement_dirty_ = true;
+    /* Shader pacing (set_shader_pace_ms): each client effect's shaders'
+     * hash, those the display has had, when the next new one may go, and
+     * whether a layer waits. */
+    int shader_pace_ms_ = 0;
+    std::map<int, size_t> fx_hash_;
+    std::set<size_t> fx_sent_;
+    int64_t fx_next_ms_ = 0;
+    bool fx_waiting_ = false;
+    /* e's shaders may reach the display now (taking their turn); false:
+     * it waits. */
+    bool shaders_go(const Entry &e);
+    /* Attaches the layers whose shaders' turn has come. */
+    void admit_shaders();
     int64_t now_ms_ = 0;
     std::vector<FpsRequest> fps_requests_;
     bool capped_ = false;   /* a video's clock may be held: cap_videos() has work */

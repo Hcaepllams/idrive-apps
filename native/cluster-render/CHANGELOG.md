@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+On iDrive 7, the instrument cluster gets new app shaders a few at a time, so a theme with many shaders, or the cluster coming back after a restart, no longer stalls it into another restart.
 On iDrive 7, an app whose layers keep making the cluster and the HUD restart is kept off them until the next ignition cycle, and the other apps keep drawing; it gets a `quarantine` event with the reason.
 
 ## 0.8.19
