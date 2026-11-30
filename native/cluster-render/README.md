@@ -356,19 +356,19 @@ holds its target until its whole rewrite goes.
 
 On iDrive 7 the KOMBI's renderer runs under a watchdog that restarts the
 cluster and the HUD when one pass of its render loop takes 1.2 s. Uploads
-and scene changes are spread over its frames, but each app shader it has
-not had since its display service came up is compiled inside one pass, and
+and scene changes are spread over its frames, but each app shader it has not
+had since its display service came up is compiled inside one pass, and
 compiled shaders stay until it restarts. Many new shaders at once (a theme
 of dozens of pieces, each with a shader of its own, or every scene mapped
 again after a restart) add up to one long pass. cluster-render therefore
 lets new shaders reach it one every `shader_pace_ms` (125 ms), across
 targets, and only into a target it shows: a layer or mesh part that brings
 one waits until its turn (`a new shader waits its turn on the display`),
-while a layer whose shaders the KOMBI already has goes at once. When the
-display service goes away the scenes go too, and they are published again
-with their new shaders paced. `0`: no pacing. A single shader too costly
-to compile or draw is left to the loss guard, which counts a layer's
-paced arrival as its app's change.
+while a layer whose shaders the KOMBI already has goes at once; a mesh's new
+shaders go together. When the display service goes away the scenes go too,
+and they are published again with their new shaders paced. `0`: no pacing. A
+single shader too costly to compile or draw is left to the loss guard, which
+counts a layer's paced arrival as its app's change.
 
 ### Loss guard
 

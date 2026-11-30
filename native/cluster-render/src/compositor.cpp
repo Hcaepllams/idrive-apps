@@ -364,6 +364,7 @@ void Compositor::admit_shaders()
     if (!fx_waiting_ || now_ms_ < fx_next_ms_)
         return;
     fx_waiting_ = false;
+    bool any = false;
     for (auto &kv : layers_) {
         Entry &e = kv.second;
         if (!e.fx_wait)
@@ -375,6 +376,7 @@ void Compositor::admit_shaders()
         }
         attach(e, t);
         if (e.layer->attached()) {
+            any = true;
             apply_binds(e);
             if (on_admitted)
                 on_admitted(e.owner, e.layer->target(), now_ms_);
@@ -390,10 +392,14 @@ void Compositor::admit_shaders()
                 continue;
             }
             attach_in(e, ck.second);
-            if (e.layer->attached() && on_admitted)
-                on_admitted(e.owner, e.layer->target(), now_ms_);
+            if (e.layer->attached()) {
+                any = true;
+                if (on_admitted)
+                    on_admitted(e.owner, e.layer->target(), now_ms_);
+            }
         }
-    mark_arrangement_dirty();
+    if (any)
+        mark_arrangement_dirty();
 }
 
 void Compositor::attach(Entry &e, Target &t)
@@ -666,7 +672,7 @@ bool Compositor::add_part(uint64_t owner, uint32_t layer, uint32_t part, const s
     }
     if (m->attached() && !shaders_go(*en)) {
         /* A new shader on a mesh on the display: the mesh waits whole */
-        m->detach(false);
+        m->detach(true);
         en->drawn = false;
         en->order = -1;
         en->fx_wait = fx_waiting_ = true;
@@ -3275,8 +3281,8 @@ int64_t Compositor::wake_in_ms(int64_t now_ms) const
         if (w > 0 && (best < 0 || w < best))
             best = w;
     };
-    if (fx_waiting_)
-        at(std::max<int64_t>(1, fx_next_ms_ - now_ms));
+    if (fx_waiting_ && fx_next_ms_ > now_ms)
+        at(fx_next_ms_ - now_ms);   /* else its target's state changing wakes the loop */
     for (const auto &kv : layers_)
         if (slots_->flushing(kv.second.layer->target()))
             at(kv.second.layer->wake_in_ms(now_ms));

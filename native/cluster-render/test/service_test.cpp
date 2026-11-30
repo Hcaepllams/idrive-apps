@@ -957,7 +957,9 @@ static void shader_pacing()
         ok("pacing: a shown mesh given 5 parts with new shaders waits for their turns",
            ec.layer[box] == "waiting" && has(r.svc->server().status_text(r.now), Compositor::kShaderWaitReason));
         r.pump(2000);
-        ok("  then shown", ec.layer[box] == "shown");
+        FakeGraph *g = r.gpu.graph("panel");
+        ok("  then shown, each part once in the scene",
+           ec.layer[box] == "shown" && g && g->shown.parts.size() == 5);
         for (int i = 0; i < 20; i++)
             c.effect(lo, cr::EffectOptions{fs(200 + i), "", 0});
         cr::LayerOptions ex = lo;
