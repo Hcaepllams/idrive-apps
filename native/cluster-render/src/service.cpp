@@ -49,7 +49,7 @@ Service::Service(Gpu *gpu, Port *port, const ServiceConfig &cfg) : cfg_(cfg), sl
     server_->set_drop_ins(cfg_.drop_ins);
     server_->set_loss_guard(cfg_.loss_guard);
     Server *server = server_.get();
-    comp_->set_shader_pace_ms(cfg_.shader_pace_ms);
+    comp_->set_shader_pace_ms(cfg_.shader_pace_ms, cfg_.shader_burst);
     /* The display service gone, its display compiles every shader again:
      * the scenes go too, so each is published again with its new shaders
      * paced. */

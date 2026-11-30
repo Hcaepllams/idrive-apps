@@ -61,8 +61,9 @@ struct ServiceConfig {
     std::vector<std::string> tcp_tables;
     /* The loss guard (loss_guard.h). */
     LossGuardConfig loss_guard;
-    /* Shader pacing (Compositor::set_shader_pace_ms); 0: none. */
+    /* Shader pacing (Compositor::set_shader_pace_ms); pace 0: none. */
     int shader_pace_ms = 125;
+    int shader_burst = 16;
 };
 
 class Service {

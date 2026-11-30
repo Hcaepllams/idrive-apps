@@ -60,8 +60,9 @@
  * hidden layer beside the heavy app; a suspend between the mapping and
  * the loss, and one ending a quarantine; a drop
  * long after the last mapping leaving every app connected (loss_guard).
- * Shader pacing: new shaders one every shader_pace_ms, again after the
- * display service came back, a shown mesh's new parts and an exclusive
+ * Shader pacing: a burst of new shaders at once, then one every
+ * shader_pace_ms, again after the display service came back, an app with a
+ * burst's worth as without pacing, a shown mesh's new parts and an exclusive
  * layer waiting their turns, the exclusive one suspending nothing until
  * shown, shared ones and pacing 0 at once (shader_pacing). */
 #include <fcntl.h>
@@ -884,9 +885,10 @@ static void shader_pacing()
         r.pump(1000);
         const int first = shown(ec);
         const std::string st = r.svc->server().status_text(r.now);
-        ok(("pacing: 60 shaders of their own, 1 s in: a few shown (" + std::to_string(first) + "), the rest wait why")
+        ok(("pacing: 60 shaders of their own, 1 s in: a burst of 16 and a few more shown (" + std::to_string(first) +
+            "), the rest wait why")
                .c_str(),
-           first >= 1 && first <= 10 && has(st, Compositor::kShaderWaitReason));
+           first >= 16 && first <= 26 && has(st, Compositor::kShaderWaitReason));
         r.pump(8000);
         ok(("  all shown within 60 x 125 ms (" + std::to_string(shown(ec)) + ")").c_str(), shown(ec) == 60);
 
@@ -922,6 +924,28 @@ static void shader_pacing()
         ok("pacing: 60 layers sharing one shader: all shown at once", shown(ec) == 60);
     }
     {
+        /* An app with a burst of shaders of its own shows as without pacing. */
+        Rig r;
+        cr::Client c("cluster", r.path);
+        Events ec;
+        ec.wire(c);
+        r.clients = {&c};
+        r.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "panel";
+        lo.contend = true;
+        for (int i = 0; i < 16; i++) {
+            lo.x = (i % 8) * 200;
+            lo.y = (i / 8) * 200;
+            lo.w = 180;
+            lo.h = 180;
+            c.effect(lo, cr::EffectOptions{fs(500 + i), "", 0});
+        }
+        r.pump(1000);
+        ok("pacing: an app with 16 shaders of its own: all shown at once, none waiting",
+           shown(ec) == 16 && !has(r.svc->server().status_text(r.now), Compositor::kShaderWaitReason));
+    }
+    {
         /* A mesh on the display given parts with new shaders: it waits whole
          * for their turns, then shows them. An exclusive layer waiting for
          * its turn blanks nothing below it. */
@@ -946,6 +970,9 @@ static void shader_pacing()
         mo.cz = 6;
         const uint32_t box = c.mesh(ml, mo);
         r.pump(500);
+        for (int i = 0; i < 16; i++)   /* the burst spent */
+            c.effect(lo, cr::EffectOptions{fs(400 + i), "", 0});
+        r.pump(100);
         cr::PartOptions po;
         po.vs = "#version 100\nattribute vec3 a_position;\nuniform mat4 u_mvp;\nvoid main(){gl_Position=u_mvp*vec4(a_position,1.0);}";
         for (int k = 1; k <= 5; k++) {
@@ -956,11 +983,11 @@ static void shader_pacing()
         r.pump(100);
         ok("pacing: a shown mesh given 5 parts with new shaders waits for their turns",
            ec.layer[box] == "waiting" && has(r.svc->server().status_text(r.now), Compositor::kShaderWaitReason));
-        r.pump(2000);
+        r.pump(3000);
         FakeGraph *g = r.gpu.graph("panel");
         ok("  then shown, each part once in the scene",
            ec.layer[box] == "shown" && g && g->shown.parts.size() == 5);
-        for (int i = 0; i < 20; i++)
+        for (int i = 0; i < 36; i++)
             c.effect(lo, cr::EffectOptions{fs(200 + i), "", 0});
         cr::LayerOptions ex = lo;
         ex.z = 50;
@@ -969,7 +996,7 @@ static void shader_pacing()
         r.pump(500);
         ok("  an exclusive layer waiting its turn suspends nothing below it",
            ec.layer[top] == "waiting" && ew.layer[below] == "shown");
-        r.pump(5000);
+        r.pump(9000);
         ok("  shown at its turn, then the layers below wait under it",
            ec.layer[top] == "shown" && ew.layer[below] == "suspended");
     }

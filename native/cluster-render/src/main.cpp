@@ -113,11 +113,12 @@ bool crs::service_config(const cld::Config &cfg, int generation, ServiceConfig *
                "loss_guard_ignition_ms (1000-86400000) out of range";
         return false;
     }
-    const long shader_pace = cfg.num("shader_pace_ms");
-    if (shader_pace < 0 || shader_pace > 2000) {
-        *err = "shader_pace_ms (0-2000) out of range";
+    const long shader_pace = cfg.num("shader_pace_ms"), shader_burst = cfg.num("shader_burst");
+    if (shader_pace < 0 || shader_pace > 2000 || shader_burst < 1 || shader_burst > 256) {
+        *err = "shader_pace_ms (0-2000) or shader_burst (1-256) out of range";
         return false;
     }
+    sc.shader_burst = (int)shader_burst;
     sc.shader_pace_ms = generation == 8 ? 0 : (int)shader_pace;   /* the iDrive 7 KOMBI's (README.md) */
     sc.loss_guard.window_ms = guard_window;
     sc.loss_guard.strikes = (int)guard_strikes;

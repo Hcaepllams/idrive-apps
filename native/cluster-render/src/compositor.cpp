@@ -343,25 +343,47 @@ bool Compositor::shaders_go(const Entry &e)
     }
     if (fresh.empty())
         return true;
-    /* The display compiles them when it renders the scene; it gets what
-     * was flushed before as one whole when it subscribes: they wait until
-     * the target is shown, and take their turns then. */
-    if (now_ms_ < fx_next_ms_ || slots_->status(e.layer->target()).state != TargetState::Shown)
+    refill_shaders();
+    const double n = (double)fresh.size();
+    /* A burst goes at once; past it, one every shader_pace_ms (a mesh with
+     * more new shaders than a burst, once the burst is whole). The display
+     * gets what a scene it does not render yet holds as one whole when it
+     * subscribes: such a target takes at most a burst. */
+    Target &t = targets_[e.layer->target()];
+    const bool shown = slots_->status(e.layer->target()).state == TargetState::Shown;
+    if (shown)
+        t.unshown_fx = 0;
+    if (fx_tokens_ < std::min(n, (double)shader_burst_) || (!shown && t.unshown_fx + fresh.size() > (size_t)shader_burst_))
         return false;
+    fx_tokens_ -= n;
+    if (!shown)
+        t.unshown_fx += fresh.size();
     fx_sent_.insert(fresh.begin(), fresh.end());
-    fx_next_ms_ = now_ms_ + (int64_t)shader_pace_ms_ * (int64_t)fresh.size();
     return true;
+}
+
+void Compositor::refill_shaders()
+{
+    if (fx_refill_ms_ >= 0 && now_ms_ > fx_refill_ms_)
+        fx_tokens_ = std::min((double)shader_burst_,
+                              fx_tokens_ + (double)(now_ms_ - fx_refill_ms_) / (double)shader_pace_ms_);
+    fx_refill_ms_ = now_ms_;
 }
 
 void Compositor::forget_shaders()
 {
     fx_sent_.clear();
-    fx_next_ms_ = 0;
+    fx_tokens_ = shader_burst_;
+    for (Target &t : targets_)
+        t.unshown_fx = 0;
 }
 
 void Compositor::admit_shaders()
 {
-    if (!fx_waiting_ || now_ms_ < fx_next_ms_)
+    if (!fx_waiting_)
+        return;
+    refill_shaders();
+    if (fx_tokens_ < 1.0 && fx_tokens_ < shader_burst_)
         return;
     fx_waiting_ = false;
     bool any = false;
@@ -3281,8 +3303,8 @@ int64_t Compositor::wake_in_ms(int64_t now_ms) const
         if (w > 0 && (best < 0 || w < best))
             best = w;
     };
-    if (fx_waiting_ && fx_next_ms_ > now_ms)
-        at(fx_next_ms_ - now_ms);   /* else the next pass admits it */
+    if (fx_waiting_ && fx_tokens_ < 1.0 && shader_pace_ms_ > 0)
+        at(std::max<int64_t>(1, (int64_t)((1.0 - fx_tokens_) * shader_pace_ms_ + 0.999)));   /* else the next pass admits it */
     for (const auto &kv : layers_)
         if (slots_->flushing(kv.second.layer->target()))
             at(kv.second.layer->wake_in_ms(now_ms));

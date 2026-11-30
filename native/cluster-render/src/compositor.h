@@ -165,6 +165,7 @@
 #ifndef CRS_COMPOSITOR_H
 #define CRS_COMPOSITOR_H
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <set>
@@ -243,10 +244,15 @@ public:
     /* Shader pacing (README.md "Shader pacing"): the iDrive 7 display
      * compiles each client shader it has not had since its display service
      * came up in its render loop, which its watchdog resets after 1.2 s.
-     * New shaders reach it one every ms milliseconds across targets, and
-     * only into a scene it renders; a layer bringing one waits its turn, a
-     * layer whose shaders it has goes at once. 0: no pacing. */
-    void set_shader_pace_ms(int ms) { shader_pace_ms_ = ms; }
+     * Up to burst new shaders reach it at once, then one every ms
+     * milliseconds across targets; a layer bringing one past that waits its
+     * turn, a layer whose shaders it has goes at once. ms 0: no pacing. */
+    void set_shader_pace_ms(int ms, int burst)
+    {
+        shader_pace_ms_ = ms;
+        shader_burst_ = std::max(1, burst);
+        fx_tokens_ = shader_burst_;
+    }
     /* A layer that waited for its shaders' turn is attached now (the loss
      * guard counts it as the owner's change on target). */
     std::function<void(uint64_t owner, int target, int64_t now_ms)> on_admitted;
@@ -756,6 +762,9 @@ private:
         /* The occlusion walk's layers above the lowest video, by draw
          * order: kept to save allocating it each tick. */
         std::vector<std::pair<int32_t, uint32_t>> walk;
+        /* New shaders attached since the target was last shown (shader
+         * pacing): the display gets them as one whole when it subscribes. */
+        size_t unshown_fx = 0;
     };
     struct VideoSpec {
         uint32_t id = 0;
@@ -1028,13 +1037,15 @@ private:
     uint64_t status_gen_ = 1;
     bool arrangement_dirty_ = true;
     /* Shader pacing (set_shader_pace_ms): by effect, its shaders' hash. */
-    int shader_pace_ms_ = 0;
+    int shader_pace_ms_ = 0, shader_burst_ = 1;
     std::map<int, size_t> fx_hash_;
     std::set<size_t> fx_sent_;   /* the shaders the display has had */
-    int64_t fx_next_ms_ = 0;
+    double fx_tokens_ = 1;       /* new shaders that may go now */
+    int64_t fx_refill_ms_ = -1;
     bool fx_waiting_ = false;
     /* e's new shaders may go now, taking their turn; false: it waits. */
     bool shaders_go(const Entry &e);
+    void refill_shaders();
     void admit_shaders();
     int64_t now_ms_ = 0;
     std::vector<FpsRequest> fps_requests_;
