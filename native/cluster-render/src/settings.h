@@ -8,7 +8,7 @@
  * On iDrive 8 a target needs no key of its own here: id8_<name>_<field> is
  * taken for any name of lowercase letters and digits and the generation-8
  * per-target fields (category, content, scene_id, size, linger_ms,
- * description, order, preview, background_id, layouts, focus), unset ones
+ * description, order, preview, background_id, layouts, focus, remember), unset ones
  * empty. guard_path, which nothing reads, is taken and ignored. Every other
  * unknown key is still refused, so a misspelt field is an error, not a
  * setting nobody reads.

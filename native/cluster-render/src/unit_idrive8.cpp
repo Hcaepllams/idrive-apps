@@ -57,6 +57,7 @@ const int kDispatchSteadyMs = 50;
 const int kStopMs = 1000;
 /* How often a failed connect is tried again. */
 const int kConnectRetryMs = 5000;
+const int32_t kRememberFocusRequestId = 1;
 
 ramses::ContentID content_id(uint64_t c) { return ramses::ContentID(c); }
 
@@ -97,7 +98,7 @@ public:
         }
         /* The provider keeps the request and sends it once the cluster
          * assigns the content; it goes with the offer. */
-        if (cfg_.num((k + "focus").c_str()) != 0) {
+        if (t.static_focus) {
             const ramses::status_t f = p_.enableFocusRequest(content_id(t.content), 0);
             if (f != ramses::StatusOK)
                 log_warn("target %s: focus request refused: %s", t.name.c_str(), p_.getStatusMessage(f));
@@ -118,6 +119,18 @@ public:
         const ramses::status_t s = p_.markContentReady(content_id(content));
         if (s != ramses::StatusOK)
             *why = p_.getStatusMessage(s);
+        return s == ramses::StatusOK;
+    }
+
+    bool focus(uint64_t content, bool enabled, std::string *why) override
+    {
+        const ramses::status_t s = enabled ? p_.enableFocusRequest(content_id(content), kRememberFocusRequestId)
+                                           : p_.disableFocusRequest(content_id(content), kRememberFocusRequestId);
+        if (s != ramses::StatusOK) {
+            *why = p_.getStatusMessage(s);
+            log_warn("dcsm: content %llu: %s remembered focus: %s", (unsigned long long)content,
+                     enabled ? "requesting" : "releasing", why->c_str());
+        }
         return s == ramses::StatusOK;
     }
 
@@ -147,7 +160,7 @@ private:
     const cld::Config &cfg_;
 };
 
-/* The provider's events, to the port; the status messages logged. */
+/* The provider's events, to the port. */
 class Events : public ramses::IDcsmProviderEventHandlerExtended {
 public:
     explicit Events(Dcsm27Port &port) : port_(port) {}
@@ -185,10 +198,15 @@ public:
         const unsigned long long id = c.getValue();
         if (const ramses::StreamStatusMessage *s = m.getAsStreamStatus())
             log_info("dcsm: content %llu: stream status %u", id, (unsigned)s->getStreamStatus());
-        else if (const ramses::ActiveLayoutMessage *l = m.getAsActiveLayout())
-            log_info("dcsm: content %llu: layout %u", id, (unsigned)l->getLayout());
-        else if (const ramses::WidgetFocusStatusMessage *f = m.getAsWidgetFocusStatus())
-            log_info("dcsm: content %llu: focus %u", id, (unsigned)f->getWidgetFocusStatus());
+        else if (const ramses::ActiveLayoutMessage *l = m.getAsActiveLayout()) {
+            const auto layout = static_cast<uint32_t>(l->getLayout());
+            log_info("dcsm: content %llu: layout %u", id, (unsigned)layout);
+            port_.on_layout(id, layout, now);
+        } else if (const ramses::WidgetFocusStatusMessage *f = m.getAsWidgetFocusStatus()) {
+            const auto status = f->getWidgetFocusStatus();
+            log_info("dcsm: content %llu: focus %u", id, (unsigned)status);
+            port_.on_focus_status(id, static_cast<WidgetFocusStatus>(status), now);
+        }
     }
 
 private:
@@ -268,7 +286,8 @@ int start(const cld::Config &cfg, char **)
     }
 
     ProviderWire wire(*provider, cfg);
-    Dcsm27Port port(&wire);
+    const bool remember = std::any_of(sc.targets.begin(), sc.targets.end(), [](const TargetSpec &t) { return t.remember; });
+    Dcsm27Port port(&wire, remember ? sc.widget_selection_path : "");
     Service service(&gpu, &port, sc);
     port.set_manager(&service.slots());
     port.on_stopped = [&gpu](uint64_t scene) { gpu.drop_retired(scene); };
@@ -306,6 +325,7 @@ int start(const cld::Config &cfg, char **)
         service.after_poll(fds, first, now);
         port.dispatch(now);
     }
+    port.stop_remembering();
     service.shutdown(cld::now_ms());
     port.dispatch(cld::now_ms());
     for (int64_t until = cld::now_ms() + kStopMs; port.stopping() && cld::now_ms() < until;) {

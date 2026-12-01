@@ -56,6 +56,7 @@ struct ServiceConfig {
     /* The remembered ceiling's file and what it is checked against; its
      * limits are budget's. path empty: nothing remembered. */
     CeilingSettings ceiling;
+    std::string widget_selection_path;   /* iDrive 8; empty: nothing remembered */
     /* The TCP tables the send queue is read from (link_trace.h); empty:
      * not read. */
     std::vector<std::string> tcp_tables;

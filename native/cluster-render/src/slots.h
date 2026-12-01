@@ -288,6 +288,8 @@ struct TargetSpec {
     bool scene_files = false;
     uint32_t content_class = 0;
     uint64_t content = 0;   /* iDrive 8 */
+    bool remember = false;
+    bool static_focus = false;
     uint64_t scene_id = 0;
     uint32_t width = 0, height = 0;   /* scene size in pixels */
     int linger_ms = 2000;             /* kept mapped this long after the last layer stops wanting it */

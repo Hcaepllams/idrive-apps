@@ -116,6 +116,7 @@ bool crs::service_config(const cld::Config &cfg, int generation, ServiceConfig *
     sc.status_path = cfg.str("status_path");
     sc.backend = generation == 8 ? "id8" : "id7";
     sc.ceiling.path = "/var/opt/cluster-render/state/upload-ceiling";
+    sc.widget_selection_path = cfg.str("id8_widget_selection_path");
     sc.ceiling.user_set = ceiling_set;
     sc.ceiling.firmware = firmware_id("/etc");
     /* The coding image's layout is iDrive 7's. */

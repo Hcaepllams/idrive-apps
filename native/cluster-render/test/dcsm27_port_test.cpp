@@ -9,7 +9,10 @@
  * waits on the ladder and is offered again; events
  * for content not offered, or stopping, are ignored; two targets go their
  * own ways; the framework going away forgets everything. */
+#include <unistd.h>
+
 #include <cstdio>
+#include <cstdlib>
 #include <set>
 #include <string>
 #include <vector>
@@ -41,6 +44,8 @@ static bool calls_are(const std::string &want)
 
 struct Wire : Dcsm27Wire {
     bool refuse = false;
+    bool refuse_unfocus = false;
+    bool refuse_stop = false;
     bool offer(const TargetSpec &t, std::string *why) override
     {
         calls.push_back("offer " + std::to_string(t.content) + " in " + std::to_string(t.slot));
@@ -51,12 +56,17 @@ struct Wire : Dcsm27Wire {
     bool stop_offer(uint64_t c, std::string *) override
     {
         calls.push_back("stop " + std::to_string(c));
-        return true;
+        return !refuse_stop;
     }
     bool ready(uint64_t c, std::string *) override
     {
         calls.push_back("ready " + std::to_string(c));
         return true;
+    }
+    bool focus(uint64_t c, bool enabled, std::string *) override
+    {
+        calls.push_back(std::string(enabled ? "focus " : "unfocus ") + std::to_string(c));
+        return enabled || !refuse_unfocus;
     }
 };
 
@@ -304,6 +314,332 @@ static void gone()
     ok("later events are ignored", r.m.status(0).state == TargetState::Unavailable && calls_are(""));
 }
 
+static const uint64_t kOtherWidget = 43204002, kPopUp = 43204003;
+static std::string selection_path;
+
+struct MemoryRig {
+    Wire wire;
+    Dcsm27Port port;
+
+    explicit MemoryRig(const std::string &path = selection_path) : port(&wire, path)
+    {
+        port.on_availability(true, 0);
+    }
+
+    TargetSpec offer(uint64_t content, bool remember = true, bool static_focus = false)
+    {
+        TargetSpec t;
+        t.content = t.scene_id = content;
+        t.slot = 43100301;
+        t.remember = remember;
+        t.static_focus = static_focus;
+        port.request(t);
+        port.dispatch(0);
+        calls.clear();
+        return t;
+    }
+
+    void size(uint64_t content, uint32_t layout, int64_t now)
+    {
+        ContentArea a;
+        a.has_layout = true;
+        a.layout = layout;
+        port.on_size(content, a, now);
+    }
+};
+
+static void seed_selection()
+{
+    unlink(selection_path.c_str());
+    WidgetMemory(selection_path).remember(4, kWidget);
+}
+
+static uint64_t saved(uint32_t layout = 4) { return WidgetMemory(selection_path).selection(layout); }
+
+static void cold_restore()
+{
+    seed_selection();
+    MemoryRig r;
+    r.offer(kWidget);
+    r.size(kWidget, 4, 20);
+    r.size(kWidget, 4, 200);
+    r.port.dispatch(319);
+    ok("a cold restore waits 300 ms after the widget's first layout report", calls_are(""));
+    r.port.dispatch(320);
+    ok("a cold restore asks for the saved widget", calls_are("focus 43204001"));
+    r.port.on_show(kWidget, 340);
+    ok("a pending focus release keeps the loop active even when all offers are shown", r.port.transitioning());
+    r.port.dispatch(340);
+    ok("showing the widget releases its request promptly", calls_are("unfocus 43204001"));
+    r.port.on_hide(kWidget, 400);
+    r.size(kWidget, 4, 410);
+    r.port.dispatch(3000);
+    ok("repeated size updates in the same layout do not request focus again", calls_are(""));
+
+    MemoryRig disabled("");
+    disabled.offer(kWidget);
+    disabled.size(kWidget, 4, 20);
+    disabled.port.dispatch(1000);
+    ok("an empty selection path never requests focus", calls_are(""));
+
+    MemoryRig opted_out;
+    opted_out.offer(kWidget, false);
+    opted_out.size(kWidget, 4, 20);
+    opted_out.port.dispatch(1000);
+    ok("a saved widget that no longer opts in never requests focus", calls_are(""));
+
+    unlink(selection_path.c_str());
+    MemoryRig empty;
+    empty.offer(kWidget);
+    empty.size(kWidget, 4, 20);
+    empty.port.dispatch(1000);
+    ok("an opted-in widget with no saved selection never requests focus", calls_are(""));
+}
+
+static void layout_selections()
+{
+    unlink(selection_path.c_str());
+    MemoryRig r;
+    r.offer(kWidget);
+    r.offer(kOtherWidget);
+    r.port.on_show(kWidget, 10);
+    ok("a show before the first layout waits to write the file", saved() == 0);
+    r.size(kWidget, 4, 20);
+    r.port.on_hide(kWidget, 30);
+    r.size(kOtherWidget, 5, 40);
+    r.port.on_show(kOtherWidget, 50);
+    ok("layouts 4 and 5 remember their own widget", saved(4) == kWidget && saved(5) == kOtherWidget);
+    r.port.on_release(kOtherWidget, 60);
+    r.size(kOtherWidget, 4, 70);
+    r.size(kWidget, 4, 80);
+    r.port.dispatch(380);
+    ok("changing to layout 4 restores its widget", calls_are("focus 43204001"));
+    r.port.on_show(kWidget, 400);
+    r.port.dispatch(400);
+    ok("the layout 4 request is released", calls_are("unfocus 43204001"));
+    r.port.on_release(kWidget, 410);
+    r.size(kOtherWidget, 5, 420);
+    r.port.dispatch(720);
+    ok("changing to layout 5 restores its widget", calls_are("focus 43204002"));
+    r.port.on_availability(false, 730);
+    ok("disconnect releases an outstanding request and preserves both selections",
+       calls_are("unfocus 43204002") && saved(4) == kWidget && saved(5) == kOtherWidget);
+}
+
+static void layout_status_before_size()
+{
+    seed_selection();
+    WidgetMemory(selection_path).remember(5, kOtherWidget);
+    MemoryRig r;
+    r.offer(kWidget);
+    r.offer(kOtherWidget);
+    r.size(kWidget, 4, 10);
+    r.port.on_show(kWidget, 20);
+    r.port.on_hide(kWidget, 30);
+    r.port.on_layout(kOtherWidget, 5, 40);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 50);
+    r.port.dispatch(340);
+    ok("layout status can restore a widget before its size report", calls_are("focus 43204002"));
+    r.port.dispatch(2050);
+    ok("NotFocused after layout status preserves the previous layout's selection", saved(4) == kWidget);
+
+    r.port.on_show(kOtherWidget, 2060);
+    ok("show before size uses the layout from status", saved(4) == kWidget && saved(5) == kOtherWidget);
+    r.port.dispatch(2060);
+    ok("show releases the focus request from layout status", calls_are("unfocus 43204002"));
+    r.port.on_hide(kOtherWidget, 2070);
+    r.size(kOtherWidget, 5, 2080);
+    r.port.dispatch(2380);
+    ok("a size report for the same layout does not restore again", calls_are(""));
+}
+
+static void layout_reported_by_map()
+{
+    seed_selection();
+    MemoryRig r;
+    r.offer(kWidget);
+    r.offer(kCentre, false);
+    r.size(kWidget, 5, 10);
+    r.size(kCentre, 4, 20);
+    r.port.dispatch(319);
+    ok("a map layout change waits 300 ms before restoring the parked widget", calls_are(""));
+    r.port.dispatch(320);
+    ok("a map layout change restores the parked widget without its own layout report", calls_are("focus 43204001"));
+}
+
+static void layout_after_last_stop()
+{
+    for (const bool refuse_stop : {false, true}) {
+        seed_selection();
+        MemoryRig r;
+        r.wire.refuse_stop = refuse_stop;
+        const TargetSpec old = r.offer(kWidget);
+        r.size(kWidget, 4, 10);
+        r.port.release(old);
+        if (!refuse_stop)
+            r.port.on_stop_accepted(kWidget, 20);
+
+        const TargetSpec next = r.offer(kOtherWidget);
+        r.port.on_show(kOtherWidget, 30);
+        ok(refuse_stop ? "after a refused stop, show waits for a fresh layout" :
+                         "after the last stop is accepted, show waits for a fresh layout",
+           saved(4) == kWidget && saved(5) == 0);
+        r.size(kOtherWidget, 5, 40);
+        ok("the first layout after idle records the new widget", saved(4) == kWidget && saved(5) == kOtherWidget);
+
+        r.port.release(next);
+        if (!refuse_stop)
+            r.port.on_stop_accepted(kOtherWidget, 50);
+        r.offer(kWidget);
+        r.port.on_show(kWidget, 60);
+        r.port.release(old);
+        if (!refuse_stop)
+            r.port.on_stop_accepted(kWidget, 70);
+        r.offer(kCentre, false);
+        r.size(kCentre, 5, 80);
+        ok("ending the last offer discards a selection awaiting its first layout", saved(5) == kOtherWidget);
+    }
+}
+
+static void newer_selection()
+{
+    seed_selection();
+    MemoryRig r;
+    r.offer(kWidget);
+    r.offer(kOtherWidget);
+    r.size(kWidget, 4, 10);
+    r.size(kOtherWidget, 4, 20);
+    r.port.on_show(kOtherWidget, 100);
+    r.port.dispatch(500);
+    ok("showing another widget cancels the pending restore and replaces the selection",
+       calls_are("") && saved() == kOtherWidget);
+    MemoryRig next;
+    next.offer(kWidget);
+    next.offer(kOtherWidget);
+    next.size(kWidget, 4, 10);
+    next.size(kOtherWidget, 4, 20);
+    next.port.dispatch(500);
+    ok("only the last widget selected in the same layout is restored", calls_are("focus 43204002"));
+    next.port.stop_remembering();
+    ok("shutdown releases an outstanding request", calls_are("unfocus 43204002"));
+}
+
+static void cancel_clear()
+{
+    seed_selection();
+    MemoryRig r;
+    r.offer(kWidget);
+    r.size(kWidget, 4, 10);
+    r.port.on_show(kWidget, 20);
+    r.port.on_hide(kWidget, 30);
+    r.port.on_release(kWidget, 40);
+    r.port.dispatch(2200);
+    ok("hide and release by themselves preserve the selection", saved() == kWidget && calls_are(""));
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 2210);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::Unknown, 2220);
+    r.port.dispatch(4500);
+    ok("Unknown leaves the selection intact", saved() == kWidget);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 4510);
+    r.port.on_show(kWidget, 4520);
+    r.port.on_hide(kWidget, 4530);
+    r.port.dispatch(6600);
+    ok("showing again cancels a pending clear", saved() == kWidget);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 6610);
+    r.size(kWidget, 5, 6620);
+    r.port.dispatch(8700);
+    ok("a layout change cancels a pending clear", saved() == kWidget);
+    r.size(kWidget, 4, 8710);
+    r.port.on_show(kWidget, 8720);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 8730);
+    r.port.on_hide(kWidget, 8740);
+    r.port.on_release(kWidget, 8750);
+    r.port.on_availability(false, 8760);
+    r.port.dispatch(11000);
+    ok("hide, release and provider loss before the debounce preserve the selection", saved() == kWidget);
+}
+
+static void static_focus()
+{
+    seed_selection();
+    MemoryRig r;
+    r.offer(kWidget);
+    r.size(kWidget, 4, 10);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 20);
+    const TargetSpec popup = r.offer(kPopUp, false, true);
+    r.port.dispatch(400);
+    ok("an offered pop-up cancels a pending widget restore", calls_are(""));
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 410);
+    r.port.dispatch(2200);
+    r.port.on_show(kPopUp, 2210);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 2220);
+    r.port.release(popup);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 2230);
+    r.port.on_stop_accepted(popup.content, 2240);
+    r.port.dispatch(4300);
+    ok("NotFocused while the pop-up is stopping preserves the selection after its stop is accepted",
+       saved() == kWidget && calls_are("stop 43204003"));
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 4310);
+    r.port.stop_remembering();
+    r.port.dispatch(6500);
+    ok("shutdown cancels a pending clear", saved() == kWidget && calls_are(""));
+}
+
+static void clear_selection()
+{
+    seed_selection();
+    MemoryRig r;
+    r.offer(kWidget);
+    r.size(kWidget, 4, 10);
+    r.port.on_show(kWidget, 20);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 30);
+    r.port.dispatch(2100);
+    ok("NotFocused alone never clears a still shown widget", saved() == kWidget);
+    r.port.on_hide(kWidget, 2200);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 3000);
+    r.port.dispatch(4199);
+    ok("a parked widget keeps its selection during the 2 s debounce", saved() == kWidget);
+    r.port.dispatch(4200);
+    ok("a parked widget that stays NotFocused loses its saved selection", saved() == 0);
+    MemoryRig next;
+    next.offer(kWidget);
+    next.size(kWidget, 4, 10);
+    next.port.dispatch(1000);
+    ok("a cleared widget is not restored on the next start", calls_are(""));
+}
+
+static void bounded_focus()
+{
+    seed_selection();
+    MemoryRig r;
+    const TargetSpec t = r.offer(kWidget);
+    r.size(kWidget, 4, 10);
+    r.port.dispatch(310);
+    ok("a parked widget can receive a restore request", calls_are("focus 43204001"));
+    r.port.dispatch(2309);
+    ok("a restore that has not shown is held for up to 2 s", calls_are(""));
+    r.wire.refuse_unfocus = true;
+    r.port.dispatch(2310);
+    r.port.dispatch(2330);
+    r.port.dispatch(10000);
+    ok("the focus hold expires and a refused release is retried only once",
+       calls_are("unfocus 43204001; unfocus 43204001"));
+    r.port.release(t);
+    r.port.on_size(kWidget, ContentArea{}, 10010);
+    r.size(kWidget, 5, 10020);
+    r.size(kWidget, 4, 10030);
+    r.port.dispatch(11000);
+    ok("a stopping widget never asks for focus again", calls_are("stop 43204001"));
+    r.port.on_stop_accepted(kWidget, 11010);
+    ok("stopping and accepting the stop preserve the selection", saved() == kWidget);
+
+    MemoryRig stopping;
+    const TargetSpec pending = stopping.offer(kWidget);
+    stopping.size(kWidget, 4, 10);
+    stopping.port.release(pending);
+    stopping.port.dispatch(500);
+    ok("stopping before the restore delay cancels the pending request", calls_are("stop 43204001"));
+}
+
 int main()
 {
     basics();
@@ -311,6 +647,22 @@ int main()
     refused();
     two_targets();
     gone();
+    char dir[] = "/tmp/dcsm27_port_test.XXXXXX";
+    if (!mkdtemp(dir))
+        return 1;
+    selection_path = std::string(dir) + "/widget-selection";
+    cold_restore();
+    layout_selections();
+    layout_status_before_size();
+    layout_reported_by_map();
+    layout_after_last_stop();
+    newer_selection();
+    cancel_clear();
+    static_focus();
+    clear_selection();
+    bounded_focus();
+    unlink(selection_path.c_str());
+    rmdir(dir);
     std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     return failures ? 1 : 0;
 }

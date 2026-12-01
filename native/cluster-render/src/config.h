@@ -30,8 +30,9 @@ public:
     std::function<bool(const std::string &key)> extra_keys;
 
     bool load(const std::string &path, std::string *err);
-    /* The same from a stream already open; name stands for it in errors. */
-    bool load(std::istream &in, const std::string &name, std::string *err);
+    /* The same from a stream already open; name stands for it in errors.
+     * A forbidden key is rejected even if it would keep the same value. */
+    bool load(std::istream &in, const std::string &name, std::string *err, const char *forbidden_key = nullptr);
     bool set_pair(const std::string &pair, std::string *err);
 
     std::string str(const char *key) const;
@@ -44,6 +45,7 @@ public:
     const std::map<std::string, std::string> &values() const { return values_; }
 
 private:
+    bool set_pair(const std::string &pair, std::string *err, const char *forbidden_key);
     bool set(const std::string &key, const std::string &value, bool append, std::string *err);
     std::map<std::string, std::string> values_;
 };

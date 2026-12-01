@@ -23,7 +23,14 @@ namespace {
 /* Generation 8's per-target fields (load_targets and unit_idrive8.cpp's
  * offer read them). */
 const char *const kId8Fields[] = {"category", "content", "scene_id", "size",   "linger_ms",
-                                  "description", "order", "preview", "background_id", "layouts", "focus"};
+                                  "description", "order", "preview", "background_id", "layouts", "focus", "remember"};
+const char kWidgetSelectionPathKey[] = "id8_widget_selection_path";
+
+bool dynamic_widget_content(uint64_t content)
+{
+    return content >= kWidgetContentFirst && content <= kWidgetContentLast &&
+           (content < kHeadUnitContentFirst || content > kHeadUnitContentLast);
+}
 
 /* key is id8_<name>_<field> with a name of lowercase letters and digits:
  * its name. A name has no '_', so the field is the key's end. */
@@ -98,7 +105,7 @@ bool drop_in(const std::string &path, uid_t owner, size_t max_targets, cld::Conf
         return false;
     const cld::Config before = *cfg;
     std::istringstream in(text);
-    if (!cfg->load(in, path, why))
+    if (!cfg->load(in, path, why, kWidgetSelectionPathKey))
         return false;
     for (const char *list : {"id8_targets", "id8_scene_ids_allowed"}) {
         const std::vector<std::string> was = entries(before.str(list)), now = entries(cfg->str(list));
@@ -146,8 +153,7 @@ bool drop_in(const std::string &path, uid_t owner, size_t max_targets, cld::Conf
             *why = "target " + t.name + ": its category is not the widget category " + std::to_string(kWidgetCategory);
             return false;
         }
-        if (t.content < kWidgetContentFirst || t.content > kWidgetContentLast ||
-            (t.content >= kHeadUnitContentFirst && t.content <= kHeadUnitContentLast)) {
+        if (!dynamic_widget_content(t.content)) {
             *why = "target " + t.name + ": its content is not a dynamic widget's (" + std::to_string(kWidgetContentFirst) +
                    "-" + std::to_string(kWidgetContentLast) + ", not " + std::to_string(kHeadUnitContentFirst) + "-" +
                    std::to_string(kHeadUnitContentLast) + ")";
@@ -238,6 +244,8 @@ void define_keys(cld::Config *cfg)
     cfg->define("id8_widget_background_id", "");
     cfg->define("id8_widget_layouts", "");
     cfg->define("id8_widget_focus", "0");
+    cfg->define("id8_widget_remember", "0");
+    cfg->define(kWidgetSelectionPathKey, "/var/opt/cluster-render/state/widget-selection");
     cfg->define("id8_popup_category", "43100301");
     cfg->define("id8_popup_content", "43204003");
     cfg->define("id8_popup_scene_id", "0x4d4755000002");
@@ -305,6 +313,13 @@ bool load_targets(const cld::Config &cfg, int generation, std::vector<TargetSpec
         t.linger_ms = (int)cfg.num((p + "linger_ms").c_str());
         if (generation == 8) {
             t.content = std::strtoull(cfg.str((p + "content").c_str()).c_str(), nullptr, 0);
+            t.static_focus = cfg.num((p + "focus").c_str()) != 0;
+            t.remember = cfg.num((p + "remember").c_str()) != 0;
+            if (t.remember && (t.static_focus || t.slot != kWidgetCategory || !dynamic_widget_content(t.content))) {
+                *err = "target " + name + ": " + p + "remember requires " + p +
+                       "focus = 0 and a dynamic widget (category 43100301 and dynamic widget content)";
+                return false;
+            }
         } else {
             t.content_class = (uint32_t)cfg.num((p + "content_class").c_str());
             t.take_over_stock = cfg.num((p + "take_over_stock").c_str()) != 0;

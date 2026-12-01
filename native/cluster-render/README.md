@@ -435,10 +435,21 @@ guide hold, and `panel` does not exist (a layer on it is refused).
   widget), `_layouts` (a mask of the cluster views it is shown in; 1 is
   ROAD) and `_focus` 1 (the cluster switches to the widget by itself
   when it is offered).
+- **Remember a widget.** Set `id8_<name>_remember = 1` on a dynamic
+  widget with `_focus = 0`. The service saves the last opted-in widget
+  shown in each layout and briefly requests its focus after the first
+  layout report or a layout change. A pop-up with `_focus = 1` takes
+  precedence. The file defaults to
+  `/var/opt/cluster-render/state/widget-selection`. Set
+  `id8_widget_selection_path =` in the main settings, local_conf or on the
+  command line to disable memory. CAR-ONLY: restore on cold boot and layout
+  changes, and whether the cluster reports `NotFocused` when the driver
+  leaves the widget. The service clears a parked selection after that
+  status persists for 2 s without a pop-up or layout change.
 - **Your own widget.** A target is its keys: `id8_<name>_<field>` for any
   name of lowercase letters and digits, with the fields `category`,
   `content`, `scene_id`, `size`, `linger_ms`, `description`, `order`,
-  `preview`, `background_id`, `layouts` and `focus`. A tool installed under
+  `preview`, `background_id`, `layouts`, `focus` and `remember`. A tool installed under
   `/var/opt/<id>/current` adds one with a drop-in there,
   `cluster-render.d/<name>.conf`, which goes with the tool on uninstall;
   the unit's own drop-ins go in `/var/opt/cluster-render/conf.d/`

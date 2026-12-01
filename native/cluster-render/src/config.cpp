@@ -86,6 +86,11 @@ bool Config::set(const std::string &key, const std::string &value, bool append, 
 
 bool Config::set_pair(const std::string &pair, std::string *err)
 {
+    return set_pair(pair, err, nullptr);
+}
+
+bool Config::set_pair(const std::string &pair, std::string *err, const char *forbidden_key)
+{
     size_t eq = pair.find('=');
     if (eq == std::string::npos) {
         *err = "expected key=value: " + pair;
@@ -95,6 +100,10 @@ bool Config::set_pair(const std::string &pair, std::string *err)
     const bool append = !key.empty() && key.back() == '+';
     if (append)
         key = trim(key.substr(0, key.size() - 1));
+    if (forbidden_key && key == forbidden_key) {
+        *err = key + " is not allowed in this file";
+        return false;
+    }
     return set(key, trim(pair.substr(eq + 1)), append, err);
 }
 
@@ -108,7 +117,7 @@ bool Config::load(const std::string &path, std::string *err)
     return load(f, path, err);
 }
 
-bool Config::load(std::istream &f, const std::string &path, std::string *err)
+bool Config::load(std::istream &f, const std::string &path, std::string *err, const char *forbidden_key)
 {
     std::string line;
     int n = 0;
@@ -120,7 +129,7 @@ bool Config::load(std::istream &f, const std::string &path, std::string *err)
         line = trim(line);
         if (line.empty())
             continue;
-        if (!set_pair(line, err)) {
+        if (!set_pair(line, err, forbidden_key)) {
             *err = path + ":" + std::to_string(n) + ": " + *err;
             return false;
         }

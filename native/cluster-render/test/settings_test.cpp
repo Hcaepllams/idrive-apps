@@ -155,6 +155,9 @@ int main()
         ok("instances by default: on on iDrive 7, off on iDrive 8",
            c.num("instancing") == 1 && c.num("id8_instancing") == 0);
         ok("instancing = 0 taken", c.set_pair("instancing = 0", &err) && c.num("instancing") == 0);
+        ok("the selection path defaults to the state directory and can be disabled",
+           c.str("id8_widget_selection_path") == "/var/opt/cluster-render/state/widget-selection" &&
+           c.set_pair("id8_widget_selection_path =", &err) && c.str("id8_widget_selection_path").empty());
     }
 
     {
@@ -162,7 +165,7 @@ int main()
         define_keys(&c);
         bool all = true;
         for (const char *f : {"category", "content", "scene_id", "size", "linger_ms", "description", "order",
-                              "preview", "background_id", "layouts", "focus"})
+                              "preview", "background_id", "layouts", "focus", "remember"})
             all = all && c.set_pair(std::string("id8_mine2_") + f + " = 1", &err) &&
                   c.str((std::string("id8_mine2_") + f).c_str()) == "1";
         ok("id8_<name>_<field>: every generation-8 field taken for a new name", all);
@@ -200,6 +203,13 @@ int main()
         ok("a target by its keys alone loads on iDrive 8",
            loaded && t.size() == 6 && t[5].name == "mine" && t[5].slot == 43100301 && t[5].content == 43204020 &&
                t[5].scene_id == 0x4d4755000020ull && t[5].width == 2240 && t[5].height == 896 && t[5].linger_ms == 2000);
+        ok("remember defaults to zero and the shipped pop-up has static focus",
+           loaded && t.size() == 6 && !t[5].remember && !t[5].static_focus &&
+           !t[3].remember && !t[4].remember && t[4].static_focus);
+        c.set_pair("id8_map_remember = 1", &err);
+        t.clear();
+        ok("the main settings reject memory on a non-widget",
+           !load_targets(c, 8, &t, &err) && err.find("id8_map_remember requires") != std::string::npos);
         cld::Config d;
         define_keys(&d);
         d.set_pair("id8_targets += mine", &err);
@@ -209,14 +219,15 @@ int main()
 
     {
         clear();
-        put("a/50-mywidget.conf", widget());
+        put("a/50-mywidget.conf", widget() + "id8_mywidget_remember = 1\n");
         cld::Config c = base();
         const std::vector<std::string> report = read_drop_ins(&c);
         std::vector<TargetSpec> t;
-        ok("a drop-in adds a widget target",
+        ok("a drop-in adds a widget target that can opt in to memory",
            report.size() == 1 && report[0] == "loaded " + dir + "/a/50-mywidget.conf" &&
                c.str("id8_targets") == "map,hud,guide,widget,popup,mywidget" && load_targets(c, 8, &t, &err) &&
-               t.size() == 6 && t[5].name == "mywidget" && t[5].content == 43204020 &&
+               t.size() == 6 && t[5].name == "mywidget" && t[5].content == 43204020 && t[5].remember &&
+               !t[5].static_focus &&
                c.str("id8_mywidget_description") == "My widget" && c.str("id8_widget_description") == "Cluster renderer");
     }
 
@@ -259,6 +270,16 @@ int main()
     }
 
     const std::string w = widget();
+    const std::string remember = "id8_mywidget_remember = 1\n";
+    ok("a widget with both remember and static focus: skipped",
+       skipped(w + remember + "id8_mywidget_focus = 1\n", "id8_mywidget_focus = 0"));
+    ok("remember is only for dynamic widgets",
+       skipped(w + remember + "id8_mywidget_category = 43100201\n", "requires id8_mywidget_focus = 0 and a dynamic widget") &&
+       skipped(widget("mywidget", "43205001") + remember, "and a dynamic widget"));
+    ok("a drop-in cannot set the selection path, even to its existing value",
+       skipped(w + "id8_widget_selection_path =\n", "id8_widget_selection_path is not allowed") &&
+       skipped(w + "id8_widget_selection_path = /var/opt/cluster-render/state/widget-selection\n",
+               "id8_widget_selection_path is not allowed"));
     ok("unknown key: skipped", skipped(w + "id8_mywidget_colour = red\n", "50-test.conf:12: unknown setting id8_mywidget_colour"));
     ok("a line that is no setting: skipped", skipped(w + "mywidget\n", "expected key=value"));
     ok("missing scene id: skipped",
