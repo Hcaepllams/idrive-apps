@@ -587,6 +587,22 @@ void Server::accept_client(int64_t)
     }
 }
 
+void Server::close_clients_on(int target)
+{
+    const TargetSpec &spec = slots_->targets()[target];
+    /* and a client that has said hello and has nothing yet: its next layer
+     * may be on target, laid out for the size its hello said */
+    for (Client &c : clients_)
+        if (!c.closing && (comp_->uses(c.id, target) || (!c.app.empty() && c.refs.empty() && c.assets.empty()))) {
+            log_info("client %llu (%s): closed: target %s is %ux%u in slot 0x%llx now; it connects again with that in "
+                     "its hello",
+                     (unsigned long long)c.id, c.app.empty() ? "?" : c.app.c_str(), spec.name.c_str(), spec.width,
+                     spec.height, (unsigned long long)spec.slot);
+            c.closing = true;
+            status_gen_++;
+        }
+}
+
 void Server::drop_client(size_t i)
 {
     Client &c = clients_[i];
@@ -2116,7 +2132,7 @@ std::string Server::status_key(int64_t now_ms) const
 std::string Server::format_status(int64_t now_ms, bool live) const
 {
     std::string s;
-    char line[320];
+    char line[512];
     const Governor &gov = comp_->governor();
     char configured[64] = "";
     if (gov.ceiling() < gov.max())
@@ -2133,11 +2149,19 @@ std::string Server::format_status(int64_t now_ms, bool live) const
         const TargetSpec &spec = slots_->targets()[t];
         const TargetStatus &st = slots_->status((int)t);
         const std::string rendering = live ? slots_->rendering_text((int)t, now_ms) : slots_->rendering_state((int)t);
-        std::snprintf(line, sizeof line, "target %s: slot 0x%llx scene 0x%llx %ux%u: %s%s%s%s%s%s%s\n",
+        /* Alternate slot (slots.h): still to come, or taken. */
+        char alt[96] = "";
+        if (spec.alt_slot)
+            std::snprintf(alt, sizeof alt, " (auto: 0x%llx %ux%u once the slot table has it enabled and 0x%llx not)",
+                          (unsigned long long)spec.alt_slot, spec.alt_width, spec.alt_height,
+                          (unsigned long long)spec.slot);
+        else if (spec.alt_from)
+            std::snprintf(alt, sizeof alt, " (auto: moved from 0x%llx)", (unsigned long long)spec.alt_from);
+        std::snprintf(line, sizeof line, "target %s: slot 0x%llx scene 0x%llx %ux%u: %s%s%s%s%s%s%s%s\n",
                       spec.name.c_str(), (unsigned long long)spec.slot, (unsigned long long)spec.scene_id, spec.width,
                       spec.height, target_state_name(st.state), st.holder != Holder::None ? " (" : "",
                       st.holder != Holder::None ? holder_name(st.holder) : "", st.holder != Holder::None ? ")" : "",
-                      st.reason.empty() ? "" : (" " + st.reason).c_str(), rendering.empty() ? "" : "; ",
+                      st.reason.empty() ? "" : (" " + st.reason).c_str(), alt, rendering.empty() ? "" : "; ",
                       rendering.c_str());
         s += line;
         if (const CompositeVideo *cv = comp_->composite((int)t)) {

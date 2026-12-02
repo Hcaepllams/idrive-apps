@@ -13,7 +13,9 @@
  * listed twice or another target's, a scene id not allowed or another
  * target's, a take-over content that is not whole hex, none, no map, no
  * slot. The panel: its fallback scene id another allowed id, none when empty or its own id,
- * anything else refused. */
+ * anything else refused. The HUD: 0x323 or 0x373 with its scene, no take-over; hud_slot = auto
+ * as shipped, 0x323 with the F Series HUD's 0x373 its alternate at 480x240 with 0x371,0x372;
+ * with a size or yield slots of the owner's, 0x323 and no alternate. */
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -86,6 +88,17 @@ int main()
         TargetSpec h;
         h.name = "hud"; h.slot = 0x323; h.scene_id = 0x01000400;
         ok("hud: slot 0x323 taken, with the HUD's share", hud_rules(&h, &err) && h.share);
+        TargetSpec old;
+        old.name = "hud"; old.slot = 0x373; old.scene_id = 0x01000400;
+        ok("hud: the F Series HUD's slot 0x373 taken, with the HUD's share", hud_rules(&old, &err) && old.share);
+        TargetSpec near;
+        near.name = "hud"; near.slot = 0x324; near.scene_id = 0x01000400;
+        ok("hud: slot 0x324 refused", !hud_rules(&near, &err) && !near.share &&
+                                          err.find("hud_slot 0x324") != std::string::npos);
+        TargetSpec old_taking;
+        old_taking.name = "hud"; old_taking.slot = 0x373; old_taking.scene_id = 0x01000400;
+        old_taking.take_over_stock = true;
+        ok("hud: a take-over on 0x373 refused too", !hud_rules(&old_taking, &err) && !old_taking.share);
         TargetSpec scene;
         scene.name = "hud"; scene.slot = 0x323; scene.scene_id = 0x010004f0;
         ok("hud: another scene id (the map's) refused", !hud_rules(&scene, &err) && !scene.share);
@@ -96,6 +109,26 @@ int main()
         TargetSpec taking;
         taking.name = "hud"; taking.slot = 0x323; taking.scene_id = 0x01000400; taking.take_over_stock = true;
         ok("hud: a take-over from the stock HMI refused", !hud_rules(&taking, &err));
+    }
+    {
+        ok("hud_slot = auto as shipped", shipped("hud_slot") == "auto");
+        TargetSpec h;
+        h.name = "hud"; h.scene_id = 0x01000400; h.width = 800; h.height = 480; h.yield_slots = {0x322};
+        hud_auto(&h);
+        ok("auto: slot 0x323, the F Series HUD's 0x373 its alternate at 480x240 with 0x371,0x372",
+           h.slot == 0x323 && h.width == 800 && h.height == 480 && h.yield_slots == std::vector<uint64_t>{0x322} &&
+               h.alt_slot == 0x373 && h.alt_width == 480 && h.alt_height == 240 &&
+               h.alt_yield_slots == (std::vector<uint64_t>{0x371, 0x372}) && hud_rules(&h, &err));
+        TargetSpec own;
+        own.name = "hud"; own.scene_id = 0x01000400; own.width = 640; own.height = 320; own.yield_slots = {0x321, 0x322};
+        hud_auto(&own);
+        ok("auto: a size and yield slots of the owner's: 0x323, no alternate, as before auto",
+           own.slot == 0x323 && !own.alt_slot && own.width == 640 && hud_rules(&own, &err));
+        TargetSpec yield;
+        yield.name = "hud"; yield.scene_id = 0x01000400; yield.width = 800; yield.height = 480;
+        yield.yield_slots = {0x321, 0x322};
+        hud_auto(&yield);
+        ok("auto: yield slots of the owner's alone: no alternate either", yield.slot == 0x323 && !yield.alt_slot);
     }
     {
         const std::vector<uint64_t> allowed = {0x010004f0, 0x01000400, 0x010004f1, 0x010004f8};

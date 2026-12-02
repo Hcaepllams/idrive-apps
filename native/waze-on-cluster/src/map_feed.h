@@ -369,6 +369,9 @@ private:
     int64_t kept_ms_ = 0;                  /* unseen: when it went unseen or the last repeat went */
     bool picture_coming_ = false;
     bool layer_fresh_ = false;             /* the layer was made with fresh_ms (made again when that changes) */
+    /* The target's size in the hello the layer was made with (made again
+     * when a later hello has another: the HUD found to be the F Series one). */
+    uint32_t made_w_ = 0, made_h_ = 0;
     uint64_t await_id_ = 0;                /* awaiting: the picture at hand's id */
     int64_t await_until_ms_ = -1;
 };

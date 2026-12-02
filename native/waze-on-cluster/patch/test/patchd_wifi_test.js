@@ -41,9 +41,17 @@ fs.writeFileSync(BUSCTL, '#!/bin/sh\necho "$*" >> ' + CALLS + '\n' +
     '*) echo "Unknown object" >&2; exit 1 ;;\n' +
     'esac\n', { mode: 0o755 });
 
-var bytes = 0;
+/* A fake /proc file replaced whole, by a rename: patchd reads it every
+ * 100 ms, and a read between writeFileSync's truncate and its write finds
+ * no interfaces, so the band is not known until the next resample. */
+function put(file, text) {
+    fs.writeFileSync(file + '.new', text);
+    fs.renameSync(file + '.new', file);
+}
+
+var bytes = 0, timer = null;
 function writeDev() {
-    fs.writeFileSync(DEV, 'Inter-| Receive | Transmit\n face |bytes packets|bytes packets\n' +
+    put(DEV, 'Inter-| Receive | Transmit\n face |bytes packets|bytes packets\n' +
         '  p2p-wlan0-0: 100 1 0 0 0 0 0 0 ' + (300 * bytes / 1e6 | 0) + ' 1 0 0 0 0 0 0\n' +
         '  p2p-wlan0-1: ' + bytes + ' 1 0 0 0 0 0 0 ' + (bytes / 20 | 0) + ' 1 0 0 0 0 0 0\n');
 }
@@ -111,7 +119,8 @@ function client() {
 }
 
 (async function () {
-    for (var t = 0; t < 5000 && !fs.existsSync(SOCK); t += 50) await sleep(50);
+    /* patchd's line once its socket takes connections (the file is there a moment before) */
+    for (var t = 0; t < 5000 && out.indexOf('patchd listening on') < 0; t += 50) await sleep(50);
     var c = client();
     var st = await c.wait('status', function (m) { return m.ev === 'status'; });
     ok('no CarPlay: wifi null in the status', st.wifi === null);
@@ -121,8 +130,8 @@ function client() {
     ok('no CarPlay: wifi-band.json says so', file.band === null && file.reason === 'no CarPlay session' && file.carplay === false);
     ok('wifi-band.json readable by all', (fs.statSync(path.join(dir, 'sock', 'wifi-band.json')).mode & 0o777) === 0o644);
 
-    fs.writeFileSync(TCP6, SESSION);
-    var timer = setInterval(function () { bytes += 200000; writeDev(); }, 100);
+    put(TCP6, SESSION);
+    timer = setInterval(function () { bytes += 200000; writeDev(); }, 100);
     st = await c.wait('a status with the band', function (m) { return m.ev === 'status' && m.wifi; });
     ok('CarPlay over Wi-Fi on 2.4 GHz: wifi in the status', JSON.stringify(st.wifi) === JSON.stringify({ band: '2.4', iface: 'p2p-wlan0-1', freq: 2462 }));
     var line = await c.wait('the log line', function (m) { return m.ev === 'log' && /CarPlay Wi-Fi: 2\.4 GHz/.test(m.line); });
@@ -138,7 +147,7 @@ function client() {
     ok('a client connecting later gets the band in its first status', st.wifi && st.wifi.band === '2.4');
     c2.s.end();
 
-    fs.writeFileSync(TCP6, TCP6_HDR);
+    put(TCP6, TCP6_HDR);
     clearInterval(timer);
     var n = c.msgs.length;
     st = await c.wait('a status without the band', function (m) { return c.msgs.indexOf(m) >= n && m.ev === 'status' && m.wifi === null; });
@@ -148,6 +157,7 @@ function client() {
 })().catch(function (e) {
     ok('no error: ' + e.message, false);
 }).then(function () {
+    clearInterval(timer);   /* a failed wait leaves it running into the removed folder */
     p.kill();
     try { fs.rmSync ? fs.rmSync(dir, { recursive: true, force: true }) : null; } catch (e) {}
     process.stdout.write(passed + '/' + total + ' passed\n');

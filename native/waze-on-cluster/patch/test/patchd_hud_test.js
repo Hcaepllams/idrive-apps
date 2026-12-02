@@ -104,7 +104,8 @@ function ok(name, cond) {
 }
 
 (async function () {
-    for (var t = 0; t < 5000 && !fs.existsSync(SOCK); t += 50) await sleep(50);
+    /* patchd's line once its socket takes connections (the file is there a moment before) */
+    for (var t = 0; t < 5000 && out.split('patchd listening').length < 2; t += 50) await sleep(50);
     ok('at the start: the local conf\'s map settings moved, one already saved kept, one out of range dropped',
        fs.readFileSync(STATE, 'utf8') === 'hud_width_pct = 50\nhud = 1\n');
     ok('the local conf\'s other lines kept', fs.readFileSync(CONF, 'utf8') === 'upload_kb_per_s = 3000\n# the HUD\ntarget_fps = 15\n');

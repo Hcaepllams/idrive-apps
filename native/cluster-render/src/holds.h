@@ -37,11 +37,28 @@ struct HoldSettings {
 bool load_holds(const HoldSettings &cfg, const std::vector<uint64_t> &allowed, std::vector<TargetSpec> *targets,
                 std::string *warn);
 
-/* The HUD's slot and scene on iDrive 7 (README.md "The HUD"). */
-const uint64_t kHudSlot = 0x323, kHudScene = 0x01000400;
+/* The HUD's slot and scene on iDrive 7 (README.md "The HUD"); the F Series
+ * HUD's slot (seen on a 1 Series F40, which lists 0x323 too), its size and
+ * its pop-up slots. The KOMBI has two sets of HUD slots, HUD_High3's
+ * (0x3[0-3]x, 0x323 the BRM pop-up the hud target takes) and HUD_Mid1.5's
+ * (0x35x-0x37x, 0x373 its BRM pop-up), and lists both; the head unit's HMI
+ * maps into one or the other (getSlotId: HUD mid 0x373 / 0x371 / 0x372, HUD
+ * high 0x323 / 0x321 / 0x322). */
+const uint64_t kHudSlot = 0x323, kHudOldSlot = 0x373, kHudScene = 0x01000400;
+const uint32_t kHudWidth = 800, kHudHeight = 480, kHudOldWidth = 480, kHudOldHeight = 240;
+const uint64_t kHudYieldSlot = 0x322;
+const std::vector<uint64_t> kHudOldYieldSlots = {0x371, 0x372};
 
-/* The iDrive 7 HUD's rules for t, the hud target: only slot kHudSlot with
- * scene kHudScene, never
+/* hud_slot = auto (README.md "The HUD"): the hud target t gets kHudSlot and,
+ * while it has the standard kHudWidth x kHudHeight and gives way to
+ * kHudYieldSlot alone, the F Series HUD's slot kHudOldSlot as its alternate
+ * slot (slots.h "Alternate slot"), at kHudOldWidth x kHudOldHeight giving
+ * way to kHudOldYieldSlots. A size or yield slots of the owner's (the local
+ * conf) leave it without one, as before auto. */
+void hud_auto(TargetSpec *t);
+
+/* The iDrive 7 HUD's rules for t, the hud target: only slot kHudSlot or
+ * kHudOldSlot with scene kHudScene, never
  * taking a slot from the stock HMI; then its layers write from the HUD's
  * share of the budget. False,
  * with *why, for any other slot or a take-over: the HUD is left out. */

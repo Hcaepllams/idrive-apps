@@ -978,8 +978,10 @@ function daemon(t) {
     c.stderr.on('data', function (b) { log += b; });
     var end = Date.now() + HANG_MS;
     return new Promise(function (resolve, reject) {
+        /* The log line, not the socket's file: the file is there from bind(),
+         * a moment before listen(), and a connect in between is refused. */
         (function wait() {
-            if (fs.existsSync(t.env.WOC_PATCH_SOCK)) {
+            if (log.indexOf('patchd listening on') >= 0) {
                 var s = net.connect(t.env.WOC_PATCH_SOCK), buf = '', waiters = [];
                 var api = { msgs: [], log: function () { return log; }, proc: c,
                     send: function (o) { s.write(JSON.stringify(o) + '\n'); },

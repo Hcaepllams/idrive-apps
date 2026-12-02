@@ -281,6 +281,8 @@ void define_keys(cld::Config *cfg)
     std::string err;
     cfg->set_pair("socket_path=/dev/shm/cluster-render/render.sock", &err);
     cfg->set_pair("local_conf=/var/opt/cluster-render/cluster-render.local.conf", &err);
+    /* The HUD's slot found from the slot table (holds.h hud_auto). */
+    cfg->set_pair("hud_slot=auto", &err);
 }
 
 bool load_targets(const cld::Config &cfg, int generation, std::vector<TargetSpec> *out, std::string *err)
@@ -308,6 +310,9 @@ bool load_targets(const cld::Config &cfg, int generation, std::vector<TargetSpec
                    " and " + p + "scene_id must be set";
             return false;
         }
+        /* hud_slot = auto: the standard HUD's slot, the F Series HUD's its
+         * alternate (hud_auto, below). */
+        const bool hud_auto_slot = generation == 7 && name == "hud" && cfg.str((p + slot).c_str()) == "auto";
         t.slot = std::strtoull(cfg.str((p + slot).c_str()).c_str(), nullptr, 0);
         t.scene_id = std::strtoull(cfg.str((p + "scene_id").c_str()).c_str(), nullptr, 0);
         t.linger_ms = (int)cfg.num((p + "linger_ms").c_str());
@@ -347,6 +352,8 @@ bool load_targets(const cld::Config &cfg, int generation, std::vector<TargetSpec
             *err = "target " + name + ": " + p + "linger_ms must be from 0 to 600000";
             return false;
         }
+        if (hud_auto_slot)
+            hud_auto(&t);
         std::string why;
         if (generation == 7 && name == "hud" && !hud_rules(&t, &why)) {
             log_warn("target hud left out: %s", why.c_str());

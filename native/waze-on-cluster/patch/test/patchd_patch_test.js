@@ -243,8 +243,10 @@ var patchd = cp.spawn(process.execPath, [PATCHD], {
         WOC_PROC: PROC,
         NODE_OPTIONS: '--require=' + CRASH_HOOK,
     }),
-    stdio: ['ignore', 'ignore', 'inherit'],
+    stdio: ['ignore', 'pipe', 'inherit'],
 });
+var patchdLog = '';
+patchd.stdout.on('data', function (d) { patchdLog += d; });
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
@@ -295,7 +297,8 @@ function rebootCmd(cmd) {
 function rebootCount() { return fs.readFileSync(REBOOTS, 'utf8').split('\n').filter(Boolean).length; }
 
 async function main() {
-    for (var i = 0; i < 200 && !fs.existsSync(SOCK); i++) await sleep(25);
+    /* patchd's line once its socket takes connections (the file is there a moment before) */
+    for (var i = 0; i < 200 && patchdLog.indexOf('patchd listening on') < 0; i++) await sleep(25);
     var r, calls, dummy, rc, res;
 
     /* Status of a patch an earlier release wrote to the file: patched needs

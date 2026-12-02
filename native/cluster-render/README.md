@@ -82,7 +82,39 @@ A **target** is one slot with one scene. On iDrive 7:
 |---|---|---|---|
 | `map` | 0x100 | 1088x480 | the central map area, under the gauges |
 | `panel` | 0x203 | 1920x720 | the whole cluster, over the gauges |
-| `hud` | 0x323 | 800x480 | the head-up display |
+| `hud` | 0x323, or 0x373 | 800x480, or 480x240 | the head-up display |
+
+**The HUD.** The F Series HUD (seen on a 1 Series F40) is slot 0x373,
+480x240, its pop-ups in 0x371 and 0x372. The KOMBI lists the slots of both
+HUDs, enabled (status 1 or 2) for the HUD the car has and disabled (status
+0) for the other. With `hud_slot = auto`, the default, `hud` starts on 0x323
+and moves to 0x373 for the rest of the run once the slot table has reported
+0x373 enabled and 0x323 disabled or not listed for 10 s on end. A report of
+0x323 enabled first, or `hud` shown there, keeps it on 0x323 for the run
+(logged once: `target hud: stays in slot 0x323 for the rest of the process,
+no move to 0x373: ...`), so it never moves back and forth, and a standard
+HUD's car is as before. When it moves:
+
+- the log has `target hud: moves to its alternate slot 0x373, 480x240, yield
+  slots 0x371,0x372, ...` once, and `client N (...): closed: target hud is
+  480x240 in slot 0x373 now` for each client with anything on `hud`, or
+  with nothing yet after its hello;
+- those clients connect again, and their `hello` says `hud:480x240`. Lay
+  out from the hello's size after every hello;
+- the status's target line reads `target hud: slot 0x373 scene 0x1000400
+  480x240: ... (auto: moved from 0x323)`. Before the move it ends in
+  `(auto: 0x373 480x240 once the slot table has it enabled and 0x323 not)`,
+  and that goes once 0x323 is reported enabled. The slot lines (`slot 0x373
+  status 1: ...`) show what the KOMBI reports.
+
+What is set in the local conf is taken as it is, with no move: a
+`hud_size` or `hud_yield_slots` of other values than 800x480 and 0x322
+keep `hud` on 0x323 as before `auto`, `hud_slot = 0x373`, `hud_size =
+480x240` and
+`hud_yield_slots = 0x371,0x372` force the F Series HUD, and `hud_slot =
+0x323` the standard one. `hud` takes no other slot. `hud_slot = auto` need
+not be in the local conf (it is the default); there, a cluster-render from
+before it would leave the HUD out.
 
 iDrive 8's targets are in "iDrive 8". The service's `hello` event names the
 targets and their sizes.

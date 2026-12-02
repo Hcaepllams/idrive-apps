@@ -46,6 +46,11 @@ public:
     void report(int64_t now_ms);
 
     size_t clients() const { return clients_.size(); }
+    /* Closes every client with anything on target (Compositor::uses), or
+     * with nothing at all after its hello: the target moved to its alternate
+     * slot and size (SlotManager::on_retarget), and the client connects
+     * again with the new size in its hello. */
+    void close_clients_on(int target);
     std::string status_text(int64_t now_ms) const;
     /* Stable state signature of status_text() (no ticking ages or routine
      * periodic counts), used to avoid rewriting status.txt when unchanged. */

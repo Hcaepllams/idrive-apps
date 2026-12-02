@@ -48,9 +48,18 @@ MapFeed::MapFeed(const FeedConfig &cfg)
         status_asked_ = false;
         target_states_.clear();   /* each target's comes again on this connection */
         log_info("render: connected to the cluster renderer (%s; %s)", client_.backend.c_str(), client_.targets.c_str());
+        /* the target's size in this hello other than the one the layer was
+         * made for (cluster-render's HUD found to be the F Series one) */
+        uint32_t tw = 0, th = 0;
+        const bool resized = layer_ && target_size(client_.targets, cfg_.target, &tw, &th) &&
+                             (tw != made_w_ || th != made_h_);
+        if (resized)
+            log_info("render: %s is %ux%u now (was %ux%u): the map's layer made again for it", cfg_.target.c_str(),
+                     tw, th, made_w_, made_h_);
         if (!layer_) {
             make_layer();
-        } else if ((cfg_.always_packed && unpacked_why_ != kOddSize &&
+        } else if (resized ||
+                   (cfg_.always_packed && unpacked_why_ != kOddSize &&
                     (unpacked_why_ == nullptr) != client_.takes_always_packed()) ||
                    layer_fresh_ != client_.takes_fresh_ms()) {
             /* a cluster-render that takes always_packed or fresh_ms now, or
@@ -109,6 +118,8 @@ void MapFeed::make_layer()
         log_error("render: %s", refused_.c_str());
         return;
     }
+    made_w_ = tw;
+    made_h_ = th;
     show_due_ = false;
     refused_.clear();
     layer_state_ = "stalled";

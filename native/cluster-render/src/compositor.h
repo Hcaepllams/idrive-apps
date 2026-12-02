@@ -473,6 +473,10 @@ public:
     void changed(Layer *l);
     void remove(uint64_t owner, uint32_t id);
     void remove_owner(uint64_t owner);
+    /* owner has anything on target: a layer (also one a host of target
+     * placed elsewhere, LayerParams::hosted), a scene, a canvas, an asset, a
+     * value, a cut-out, or a host of it or into it. */
+    bool uses(uint64_t owner, int target) const;
     /* Whether layer l may take params p (before they are set and
      * changed()): a video's display buffers and memory stay within the
      * limits; false with *err. */

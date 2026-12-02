@@ -73,8 +73,10 @@ function daemon(t) {
     c.stdout.on('data', function (b) { log += b; });
     c.stderr.on('data', function (b) { log += b; });
     return new Promise(function (resolve, reject) {
+        /* The log line, not the socket's file: the file is there from bind(),
+         * a moment before listen(), and a connect in between is refused. */
         (function wait(n) {
-            if (!fs.existsSync(t.sock)) {
+            if (log.indexOf('patchd listening on') < 0) {
                 if (n > 200) { reject(new Error('patchd did not listen: ' + log)); return; }
                 setTimeout(function () { wait(n + 1); }, 50);
                 return;

@@ -2006,6 +2006,42 @@ void Compositor::remove_owner(uint64_t owner)
     }
 }
 
+bool Compositor::uses(uint64_t owner, int target) const
+{
+    /* a layer on it, or placed elsewhere by a host of it (its producer's mark) */
+    const std::string &name = slots_->targets()[target].name;
+    const auto on = [&](const Entry &e) {
+        return e.owner == owner && (e.layer->target() == target || e.layer->params.hosted == name);
+    };
+    for (const auto &kv : layers_)
+        if (on(kv.second))
+            return true;
+    for (const auto &kv : canvases_) {
+        if (kv.second.owner == owner && kv.second.canvas->target() == target)
+            return true;
+        for (const auto &l : kv.second.layers)
+            if (on(l.second))
+                return true;
+    }
+    for (const auto &kv : assets_)
+        if (kv.second.owner == owner && kv.second.asset->target() == target)
+            return true;
+    for (const auto &kv : values_)
+        if (kv.second.owner == owner && kv.second.target == target)
+            return true;
+    for (const auto &kv : scenes_)
+        if (kv.second.owner == owner && (kv.second.target == target || kv.second.hosts.count(target)))
+            return true;
+    for (const auto &kv : layer_hosts_)
+        if (kv.first.second == owner && (kv.first.first == target || kv.second.into == target))
+            return true;
+    if (target >= 0 && (size_t)target < targets_.size())
+        for (const auto &kv : targets_[target].cuts)
+            if (kv.first.first == owner)
+                return true;
+    return false;
+}
+
 bool Compositor::arrangement_needed(int64_t now_ms) const
 {
     if (arrangement_dirty_)

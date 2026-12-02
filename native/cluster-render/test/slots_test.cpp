@@ -121,7 +121,8 @@
  * reconnect the framework, a wanted target's third stall in a row does. A
  * target with no preload layer, or a port that cannot keep a fetch, is as
  * without preload, also waiting on the ladder while another target with
- * its scene id is wanted. */
+ * its scene id is wanted. The HUD with an alternate slot (hud_slot = auto),
+ * on recorded and F40-like slot tables: hud_auto() below. */
 #include <cstdio>
 #include <map>
 #include <sstream>
@@ -4581,6 +4582,236 @@ static void preload_stalls_no_reconnect()
     ok("preload stalls: the third wanted stall in a row reconnects", wanted_stalls == 3 && reconnects == 1);
 }
 
+/* hud_slot = auto (slots.h "Alternate slot") on the slot tables two cars
+ * give when the display service comes up. A standard car (a G20's,
+ * recorded: the HUD_High3 slots 0x300-0x302 and 0x321-0x323 enabled, the
+ * HUD_Mid1.5 ones, 0x373 among them, listed disabled) keeps 0x323 for good,
+ * sends the same requests and releases as with hud_slot set, and stays on
+ * 0x323 when 0x323 is locked later and 0x373 reported enabled then. An
+ * F40-like car (both sets listed, the HUD_Mid1.5 ones enabled and 0x323
+ * disabled; not recorded on a car) moves to 0x373 at 480x240 giving way to
+ * 0x371,0x372 after 10 s on end, once, with nothing wanting it too, never
+ * asked for in 0x323 meanwhile, wanting nothing right after the move and
+ * asked for in 0x373 once wanted again; parked in 0x323 then, released
+ * there first; 0x323 enabled later moves nothing back; a lock of 0x373, or
+ * the display service going away, starts the 10 s over; 0x323 not listed
+ * counts as disabled; shown in 0x323 it stays there; the service stopping
+ * in the 10 s moves nothing; the stalled fetches counted in 0x323 start
+ * over in 0x373 (no framework reconnect at its first stall); a target
+ * without an alternate (hud_slot set) never moves. */
+typedef std::vector<std::pair<uint64_t, uint32_t>> SlotStatuses;
+
+struct AutoRig {
+    FakePort port;
+    FakeScenes scenes;
+    SlotManager m{&port, &scenes};
+    int64_t now = 100000;
+    int moves = 0, reconnects = 0;
+    explicit AutoRig(bool alt)
+    {
+        TargetSpec hud;
+        hud.name = "hud"; hud.slot = kHudSlot; hud.scene_id = kPanelScene; hud.width = 800; hud.height = 480;
+        hud.linger_ms = 3000;
+        hud.yield_slots = {0x322};
+        if (alt) {
+            hud.alt_slot = 0x373; hud.alt_width = 480; hud.alt_height = 240;
+            hud.alt_yield_slots = {0x371, 0x372};
+        }
+        m.add(hud);
+        m.on_retarget = [this](int, int64_t) { moves++; };
+        m.on_renderer_stuck = [this](int64_t) { reconnects++; };
+        m.on_availability(true, now);
+        calls.clear();
+    }
+    void run(int64_t ms)
+    {
+        for (int64_t t = 0; t < ms; t += 10) {
+            now += 10;
+            m.tick(now);
+        }
+    }
+    /* A report of each slot's status, one row each, no content. */
+    void table(const SlotStatuses &st)
+    {
+        std::vector<SlotInfo> rows;
+        for (const auto &e : st) {
+            SlotInfo s;
+            s.slot = e.first;
+            s.status = e.second;
+            rows.push_back(s);
+        }
+        m.on_slots(rows, now);
+    }
+    const TargetSpec &hud() const { return m.targets()[0]; }
+};
+
+static void hud_auto()
+{
+    const SlotStatuses g20 = {{0x102, 0}, {0x101, 1}, {0x100, 1}, {0x104, 1}, {0x103, 0}, {0x105, 1}, {0x111, 1},
+                              {0x200, 2}, {0x203, 1}, {0x202, 1}, {0x201, 1}, {0x250, 2}, {0x220, 0}, {0x350, 0},
+                              {0x351, 0}, {0x352, 0}, {0x361, 0}, {0x371, 0}, {0x372, 0}, {0x373, 0}, {0x300, 1},
+                              {0x301, 1}, {0x302, 1}, {0x311, 0}, {0x321, 1}, {0x322, 1}, {0x323, 1}, {0x330, 0},
+                              {0x331, 0}, {0x332, 0}};
+    SlotStatuses f40 = g20;
+    for (auto &e : f40) {
+        if (e.first >= 0x300 && e.first <= 0x332)
+            e.second = 0;
+        if ((e.first >= 0x350 && e.first <= 0x352) || (e.first >= 0x371 && e.first <= 0x373))
+            e.second = 1;
+    }
+    const std::vector<uint64_t> standard_yield = {0x322}, f_yield = {0x371, 0x372};
+
+    std::string with, without;
+    for (bool alt : {true, false}) {
+        AutoRig r(alt);
+        r.m.want(0, true, false);
+        r.table(g20);
+        r.run(60000);
+        r.table({{0x323, 0}});   /* a warning's lock */
+        r.run(5000);
+        r.table({{0x323, 1}});
+        r.run(20000);
+        (alt ? with : without) = joined();
+        if (alt)
+            ok("standard car: the HUD stays on 0x323 at 800x480 giving way to 0x322, never moved, no alternate left",
+               r.hud().slot == 0x323 && r.hud().width == 800 && r.hud().height == 480 &&
+                   r.hud().yield_slots == standard_yield && r.moves == 0 && !r.hud().alt_slot && !r.hud().alt_from);
+        if (alt) {
+            r.table({{0x323, 0}, {0x373, 1}});   /* 0x323 locked, 0x373 enabled: not seen on a car */
+            r.run(30000);
+            ok("standard car: 0x323 locked and 0x373 enabled later move nothing", r.hud().slot == 0x323 && r.moves == 0);
+        }
+    }
+    ok("standard car: the same requests and releases as with hud_slot set", !with.empty() && with == without);
+
+    {
+        AutoRig r(true);
+        r.table(f40);
+        r.run(9900);
+        ok("F40-like: nothing moved before 10 s on end, a timer running",
+           r.hud().slot == 0x323 && r.moves == 0 && !r.m.at_rest() && r.m.wake_in_ms(r.now) > 0 &&
+               r.m.wake_in_ms(r.now) <= 200);
+        r.run(200);
+        ok("F40-like: moved to 0x373 at 480x240 giving way to 0x371,0x372, once, with nothing wanting it",
+           r.hud().slot == 0x373 && r.hud().width == 480 && r.hud().height == 240 && r.hud().yield_slots == f_yield &&
+               r.hud().alt_from == 0x323 && !r.hud().alt_slot && r.moves == 1 && r.m.at_rest());
+        joined();
+        r.m.want(0, true, false);
+        r.run(1500);
+        ok("F40-like: asked for once wanted, in 0x373", has(joined(), "request hud") && r.hud().slot == 0x373);
+        r.table({{0x323, 1}});
+        r.run(30000);
+        ok("F40-like: 0x323 enabled later moves nothing back", r.hud().slot == 0x373 && r.moves == 1);
+    }
+    {
+        AutoRig r(true);
+        r.m.want(0, true, false);
+        r.table(f40);
+        r.run(9900);
+        ok("F40-like, wanted: never asked for in 0x323 while the 10 s run (0x323 disabled)",
+           !has(joined(), "request hud") && r.hud().slot == 0x323);
+        r.run(200);
+        ok("F40-like, wanted: moved, wanting nothing until its layers say so again (its clients connect again)",
+           r.hud().slot == 0x373 && r.moves == 1 && !has(joined(), "request hud"));
+        r.m.want(0, true, false);   /* the next pass's wants */
+        r.run(1000);
+        ok("F40-like, wanted: then asked for in 0x373", has(joined(), "request hud"));
+    }
+    {
+        /* Parked in 0x323 (requested) when the move comes: released there first. */
+        AutoRig r(true);
+        r.m.want(0, true, false);
+        r.run(1200);   /* past the display service's settle time: requested */
+        r.m.on_parked(kPanelScene, r.now);
+        ok("parked in 0x323 before any table", r.m.status(0).state == TargetState::Parked);
+        r.table(f40);
+        joined();
+        r.run(10200);
+        ok("parked in 0x323: moved, released there first", r.hud().slot == 0x373 && r.moves == 1 &&
+                                                              has(joined(), "release hud") && !r.m.requested(0));
+        r.m.want(0, true, false);
+        r.run(1500);
+        ok("parked in 0x323: then asked for in 0x373", has(joined(), "request hud") && r.m.requested(0));
+    }
+    {
+        /* Shown in 0x323 (not listed in the table): it works there, it stays. */
+        AutoRig r(true);
+        r.m.want(0, true, false);
+        r.run(1200);
+        r.m.on_shown(kPanelScene, r.now);
+        r.table({{0x371, 1}, {0x372, 1}, {0x373, 1}});
+        r.run(30000);
+        ok("shown in 0x323: stays there, no alternate left", r.hud().slot == 0x323 && r.moves == 0 && !r.hud().alt_slot);
+    }
+    {
+        /* The service stopping in the 10 s (its last ticks far ahead): no move. */
+        AutoRig r(true);
+        r.table(f40);
+        r.run(5000);
+        r.m.end_alts("the service stops");
+        r.now += 3600 * 1000;
+        r.m.tick(r.now);
+        ok("the service stopping in the 10 s: no move", r.hud().slot == 0x323 && r.moves == 0 && !r.hud().alt_slot);
+    }
+    {
+        AutoRig r(true);
+        r.table(f40);
+        r.run(6000);
+        r.table({{0x373, 0}});
+        r.run(1000);
+        r.table({{0x373, 1}});
+        r.run(9800);
+        ok("a lock of 0x373 meanwhile: the 10 s start over", r.hud().slot == 0x323 && r.moves == 0);
+        r.run(400);
+        ok("a lock of 0x373 meanwhile: moved 10 s after it", r.hud().slot == 0x373 && r.moves == 1);
+    }
+    {
+        AutoRig r(true);
+        r.table(f40);
+        r.run(6000);
+        r.port.up = false;
+        r.m.on_availability(false, r.now);
+        r.run(1000);
+        r.port.up = true;
+        r.m.on_availability(true, r.now);
+        r.table(f40);
+        r.run(9800);
+        ok("the display service gone and back: the 10 s start over", r.hud().slot == 0x323 && r.moves == 0);
+        r.run(400);
+        ok("the display service gone and back: moved 10 s after its new table", r.hud().slot == 0x373 && r.moves == 1);
+    }
+    {
+        AutoRig r(true);
+        r.table({{0x371, 1}, {0x372, 1}, {0x373, 1}});
+        r.run(10200);
+        ok("0x323 not listed counts as disabled: moved", r.hud().slot == 0x373 && r.moves == 1);
+    }
+    {
+        AutoRig r(true);
+        r.port.fetching["hud"] = true;   /* every fetch accepted and never completed */
+        r.m.want(0, true, false);
+        r.run(12100);                    /* two stalls in 0x323 before any table: 5 s, the ladder's 2 s, 5 s */
+        ok("stalls in 0x323 before the move: two, no reconnect", has(joined(), "request hud") && r.reconnects == 0);
+        r.table(f40);
+        r.run(9900);
+        ok("stalls: not asked for in 0x323 once it is reported disabled", !has(joined(), "request hud"));
+        r.run(300);
+        ok("stalls: moved to 0x373", r.hud().slot == 0x373 && r.moves == 1);
+        r.m.want(0, true, false);        /* the next pass's wants */
+        r.run(6000);                     /* asked for in 0x373 and stalled there once */
+        ok("stalls: counted from 0 in 0x373: no reconnect at its first stall",
+           has(joined(), "request hud") && r.reconnects == 0);
+    }
+    {
+        AutoRig r(false);
+        r.m.want(0, true, false);
+        r.table(f40);
+        r.run(60000);
+        ok("hud_slot set (no alternate): never moves", r.hud().slot == 0x323 && r.hud().width == 800 && r.moves == 0);
+    }
+    calls.clear();
+}
+
 int main()
 {
     incident_lines();
@@ -4660,6 +4891,7 @@ int main()
     preload_popup();
     preload_unmap_table();
     preload_stalls_no_reconnect();
+    hud_auto();
     {
         /* The HUD's media pop-up (0x322): the HUD map gives way while it shows */
         TargetSpec hud2;

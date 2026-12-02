@@ -39,6 +39,9 @@ Service::Service(Gpu *gpu, Port *port, const ServiceConfig &cfg) : cfg_(cfg), sl
         gov->evidence(e, now_ms, detail);
     };
     slots_.on_display_gone = [this](int64_t) { log_info("%s", trace_.recent_text().c_str()); };
+    /* A target moved to its alternate slot and size (the F Series HUD): its
+     * clients connect again, with that size in their hello. */
+    slots_.on_retarget = [this](int target, int64_t) { server_->close_clients_on(target); };
     slots_.budget_text = [gov]() {
         return "cap " + std::to_string((unsigned long long)(gov->cap() / 1024)) + " ceiling " +
                std::to_string((unsigned long long)(gov->ceiling() / 1024));
@@ -257,6 +260,7 @@ void Service::shutdown(int64_t now_ms)
 {
     for (size_t i = 0; i < slots_.targets().size(); i++)
         slots_.want((int)i, false, false);
+    slots_.end_alts("the service stops");
     /* Lingering targets are released at once: past every linger. */
     slots_.tick(now_ms);
     slots_.tick(now_ms + 3600 * 1000);
