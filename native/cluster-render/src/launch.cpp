@@ -13,7 +13,9 @@
 #include <unistd.h>
 
 #include "generation.h"
+#include "head_unit.h"
 #include "log.h"
+#include "refused.h"
 #include "unit.h"
 
 namespace crs {
@@ -33,6 +35,10 @@ int start(const cld::Config &cfg, char **argv)
         sleep(5);
         gen = unit_generation();
     }
+    /* Both services load the unit's libvsomeip3 (head_unit.h). */
+    const std::string why = cld::head_unit_vsomeip3_refused();
+    if (!why.empty())
+        return serve_refused(cfg, why);
     char self[PATH_MAX];
     const ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
     if (n <= 0) {

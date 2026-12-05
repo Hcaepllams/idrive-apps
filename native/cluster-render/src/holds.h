@@ -46,12 +46,12 @@ bool load_holds(const HoldSettings &cfg, const std::vector<uint64_t> &allowed, s
  * high 0x323 / 0x321 / 0x322). */
 const uint64_t kHudSlot = 0x323, kHudOldSlot = 0x373, kHudScene = 0x01000400;
 const uint32_t kHudWidth = 800, kHudHeight = 480, kHudOldWidth = 480, kHudOldHeight = 240;
-const uint64_t kHudYieldSlot = 0x322;
+const std::vector<uint64_t> kHudYieldSlots = {0x321, 0x322};
 const std::vector<uint64_t> kHudOldYieldSlots = {0x371, 0x372};
 
 /* hud_slot = auto (README.md "The HUD"): the hud target t gets kHudSlot and,
  * while it has the standard kHudWidth x kHudHeight and gives way to
- * kHudYieldSlot alone, the F Series HUD's slot kHudOldSlot as its alternate
+ * kHudYieldSlots, the F Series HUD's slot kHudOldSlot as its alternate
  * slot (slots.h "Alternate slot"), at kHudOldWidth x kHudOldHeight giving
  * way to kHudOldYieldSlots. A size or yield slots of the owner's (the local
  * conf) leave it without one, as before auto. */

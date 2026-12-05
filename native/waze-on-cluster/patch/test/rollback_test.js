@@ -263,16 +263,32 @@ function inmemKind(d) {
     var r = cp.spawnSync(process.execPath, ['-e', 'console.log(String(require(process.argv[1]).kind("carplay")))', path.join(d || NEW, 'inmem.js')], { encoding: 'utf8', env: IENV });
     return (r.stdout || '').trim();
 }
+/* A release's plan with the arguments its patchd gives (the coding image
+ * by --coding); this version's with patchd's, which name no coding. */
 function makePlan(d) {
-    var r = cp.spawnSync(process.execPath, ['-e', 'require(process.argv[1]).makePlan("carplay", ["--panel", "high", "--coding", process.argv[2]].concat(process.argv[3] ? ["--unproven"] : []), 60000, function (e) { console.log(e ? "ERR " + e.message : "OK"); })',
-        path.join(d || NEW, 'inmem.js'), car.CODING, BIN ? '' : '1'], { encoding: 'utf8', env: IENV });
+    var args = d && d !== NEW ? ['--panel', 'high', '--coding', car.CODING] : ['--panel', 'high'];
+    var r = cp.spawnSync(process.execPath, ['-e', 'require(process.argv[1]).makePlan("carplay", JSON.parse(process.argv[2]).concat(process.argv[3] ? ["--unproven"] : []), 60000, function (e) { console.log(e ? "ERR " + e.message : "OK"); })',
+        path.join(d || NEW, 'inmem.js'), JSON.stringify(args), BIN ? '' : '1'], { encoding: 'utf8', env: IENV });
     return (r.stdout || '').trim();
+}
+/* This version's plan turned into one still to make (inmem.js planFailed,
+ * as a car software update or a failed plan leaves it), with its own
+ * arguments, then planned again by the boot recovery in folder d
+ * (retryPlan, the watcher's try): 'planned', 'not planned', or 'none' for
+ * a release without it. */
+function replanBy(d) {
+    cp.spawnSync(process.execPath, ['-e', 'var i = require(process.argv[1]), r = i.readRecord("carplay"); i.planFailed("carplay", r.args, "planned again by a release");',
+        path.join(NEW, 'inmem.js')], { encoding: 'utf8', env: IENV });
+    var r = cp.spawnSync(process.execPath, ['-e', 'var r = require(process.argv[1]); if (!r.retryPlan) { console.log("none"); process.exit(0); } ' +
+        'r.retryPlan("carplay", function (p) { console.log(p ? "planned" : "not planned"); process.exit(0); }, 0, 60000, true);',
+        path.join(d, 'recovery.js')], { encoding: 'utf8', env: IENV, timeout: 120000 });
+    return (r.stdout || '').trim().split('\n').pop() || ((r.stderr || '').trim().slice(-200));
 }
 function readPlan() { try { return fs.readFileSync(path.join(SD, 'inmem-carplay.plan'), 'utf8'); } catch (e) { return null; } }
 /* This version's plan of the app's patch made while the coding cannot be read, and its record's v. */
 function makePlanUnreadable() {
     var r = cp.spawnSync(process.execPath, ['-e', 'require(process.argv[1]).makePlan("carplay", ["--panel", "high", "--coding", process.argv[2]], 60000, function (e) { console.log(e ? "ERR " + e.message : "OK"); })',
-        path.join(NEW, 'inmem.js'), path.join(W, 'no-coding')], { encoding: 'utf8', env: IENV });
+        path.join(NEW, 'inmem.js'), path.join(W, 'no-coding')], { encoding: 'utf8', env: Object.assign({}, IENV, { WOC_KOMBI: path.join(W, 'no-coding') }) });
     var v = null;
     try { v = JSON.parse(fs.readFileSync(path.join(SD, 'inmem-carplay.json'), 'utf8')).v; } catch (e) {}
     return ((r.stdout || '').trim() || (r.stderr || '').trim().slice(-200)) + ' v' + v;
@@ -424,6 +440,15 @@ function inMemRelease(v, d) {
         live && ours === 'OK' && newKind !== 'null' && backKind !== 'null' &&
         nRecH === 'stock' && nRecKind !== 'null' && /stock$/.test(nRmH) && nRmKind !== 'null' && nUp === 'planned',
         [live, ours, newKind, backKind, rec, nRecH, nRecKind, nRmH, nRmKind, nUp].join(' '));
+    /* This version's plan, whose arguments name no coding, still to make:
+     * the release's boot recovery plans it again, its patcher reading the
+     * coding image as ever. */
+    clearInmem();
+    var argsNew = makePlan() === 'OK' ? JSON.parse(fs.readFileSync(path.join(SD, 'inmem-carplay.json'), 'utf8')).args : null;
+    var replanned = replanBy(d), afterKind = inmemKind(d);
+    if (replanned !== 'none') ok(v + ' (I) over this version\'s plan still to make, its arguments naming no coding: its boot recovery plans it again',
+        JSON.stringify(argsNew) === JSON.stringify(['--panel', 'high'].concat(BIN ? [] : ['--unproven'])) && replanned === 'planned' && afterKind !== 'null',
+        [JSON.stringify(argsNew), replanned, afterKind].join(' '));
     /* This version's plan made while the coding could not be read (record
      * v 2): a release before READS_V2 reads no patch there, so it arms
      * nothing; this version and the releases from READS_V2 on read it. */

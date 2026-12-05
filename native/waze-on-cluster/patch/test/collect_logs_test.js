@@ -105,12 +105,14 @@ mk('var/opt/waze-on-cluster/boot-recovery.json', '{"fails":0,"unknown":1,"arm":n
 mk('var/opt/waze-on-cluster/shutdown', 'b1 running ran up 900\n');
 mk('var/opt/waze-on-cluster/shutdown-aapd', 'b1 stopped up 900\n');
 mk('var/opt/waze-on-cluster/aa-boot-recovery.json', '{"fails":1,"unknown":0,"arm":null,"prev":"b1","starts":null,"ended":null}\n');
-/* the coding image: KI_KOMBI_VARIANT 7, a VIN elsewhere in it */
+/* the coding image with a VIN in it, and the cluster the firmware's
+ * provider publishes for its KI_KOMBI_VARIANT 7 */
 var coding = Buffer.alloc(0x1030);
 coding[0x28] = 0x09;
 coding[0x2c + 0x75a] = 7 << 1;
 coding.write('WBA8E9C50GK123456', 0x100);
 mk('dev/shm/rawcodingdata', coding);
+mk('run/variant/kombi/high_4_1', '');
 /* the deploy tool: its version, the tools, state.json with what must stay */
 fs.mkdirSync(path.join(U, 'var/opt/mgu-deploy/versions/0.8.9'), { recursive: true });
 fs.symlinkSync('versions/0.8.9', path.join(U, 'var/opt/mgu-deploy/current'));
@@ -162,11 +164,17 @@ var SQL_ARGS = path.join(dir, 'sqlite-args');
 fs.writeFileSync(path.join(bin, 'sqlite3'), '#!/bin/sh\nprintf "%s\\n" "$@" > ' + SQL_ARGS + '\n' +
     'printf "CrashKey|Timestamp|Name|CrashID|LC\\n2|2026-11-05 06:53:00|carplay|WBA8E9C50GK123456-7|41\\n1|2026-11-05 06:51:00|carplay|c1|40\\n"\n', { mode: 0o755 });
 
-var XENV = Object.assign({}, ENV, { WOC_LOGS_ROOT: U, WOC_LOGS_SNAPSHOT: SNAP, WOC_BOOT_ID: path.join(U, 'boot_id') });
+/* aapd: a stand-in file, which the aapd patcher's status reads as no
+ * known build and prints the coding of */
+var AAPD = mk('usr/bin/aapd', 'not an aapd build\n');
+var XENV = Object.assign({}, ENV, { WOC_LOGS_ROOT: U, WOC_LOGS_SNAPSHOT: SNAP, WOC_BOOT_ID: path.join(U, 'boot_id'), WOC_AAPD: AAPD });
 var asRoot = process.getuid && process.getuid() === 0;
 if (!asRoot) {
     fs.mkdirSync(SNAP);
     cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'snapshot', SNAP], { env: XENV });
+    /* the provider's folder is root's: the logs service's user reads the
+     * snapshot's coding.txt */
+    fs.chmodSync(path.join(U, 'run/variant/kombi'), 0);
 }
 var out = path.join(dir, 'out-extra');
 fs.mkdirSync(out);
@@ -181,9 +189,9 @@ assert.strictEqual(get('patch-record-aapd.json'), fs.readFileSync(path.join(U, '
     assert.strictEqual(get(n), fs.readFileSync(path.join(U, 'var/opt/waze-on-cluster', ['boot-recovery.json', 'shutdown', 'shutdown-aapd'][i]), 'utf8'), n);
 });
 assert.strictEqual(get('aa-boot-recovery.json'), fs.readFileSync(path.join(U, 'var/opt/waze-on-cluster/aa-boot-recovery.json'), 'utf8'));
-assert.strictEqual(get('coding.txt'), 'KI_KOMBI_VARIANT 7\n');
-assert(/^target: +\/usr\/bin\/aapd$|^error: /m.test(get('aapd-status.txt')), get('aapd-status.txt'));
-assert(/^file: +\/usr\/bin\/aapd$|^error: /m.test(get('aapd-probe.txt')), get('aapd-probe.txt'));
+assert.strictEqual(get('coding.txt'), 'kombi high_4_1\n');
+assert(get('aapd-status.txt').indexOf('target:          ' + AAPD + '\n') === 0 && /^coding: +kombi high_4_1$/m.test(get('aapd-status.txt')), get('aapd-status.txt'));
+assert(/^file: +.*\/usr\/bin\/aapd$|^error: /m.test(get('aapd-probe.txt')), get('aapd-probe.txt'));
 assert.strictEqual(get('deploy.txt'), 'mgu-deploy 0.8.9\ntools installed (/var/opt/<id>/current):\n  tool cluster-render 0.4.3\n' +
     '  tool waze-on-cluster 0.9.7\nstate.json:\n  tool waze-on-cluster 0.9.7 firmware S18A-23-07-550\n  app robertn_store 1.4.0\n' +
     '  pending restart: waze-on-cluster - new units\n  last bounce: 2026-11-08T20:33:20Z\n');
@@ -228,8 +236,47 @@ var shrunk = fs.readFileSync(path.join(edge2, 'restartInfo-crashhandler.xml'), '
 assert(shrunk.length < 30000 && shrunk.indexOf('WBA') < 0 && /\n\.\.\. \(cut at \d+ bytes\)\n$/.test(shrunk), shrunk.slice(-80));
 var everything = fs.readdirSync(A).map(get).join('\n');
 SECRETS.forEach(function (x) { assert(everything.indexOf(x) < 0, 'the archive holds ' + x); });
+if (!asRoot) fs.chmodSync(path.join(U, 'run/variant/kombi'), 0o755);
 console.log('ok   the archive adds the patch records, aapd recovery, coding, aapd status, deploy state, restart records, ' +
     'recmgr crashes, aapd\'s crash records and core-dump names (' + (asRoot ? 'as root' : 'from the snapshot') + '), capped, no secret or VIN');
+
+/* As the logs service's user, who cannot read /run/variant/kombi: the
+ * cluster comes from the root snapshot's coding.txt, in the archive and in
+ * the aapd status's coding line, the same line whatever it says; never from
+ * the folder (WOC_KOMBI, here one naming another cluster that only root
+ * reads). A snapshot without it: unreadable, none in the archive. */
+(function () {
+    var ib = path.join(dir, 'bin-as-user'), hidden = path.join(dir, 'kombi-root-only');
+    fs.mkdirSync(ib);
+    fs.writeFileSync(path.join(ib, 'id'), '#!/bin/sh\necho 1000\n', { mode: 0o755 });
+    fs.mkdirSync(hidden);
+    fs.writeFileSync(path.join(hidden, 'ic_box_high'), '');
+    fs.chmodSync(hidden, 0);
+    function archive(snap) {
+        var out = fs.mkdtempSync(path.join(dir, 'out-as-user-'));
+        var a = cp.execFileSync('sh', [SCRIPT, '-o', out], { env: Object.assign({}, XENV, { PATH: ib + ':' + XENV.PATH,
+            WOC_LOGS_SNAPSHOT: snap, WOC_KOMBI: hidden }), encoding: 'utf8' }).trim();
+        cp.execFileSync('tar', ['-xzf', a, '-C', out]);
+        var d = path.join(out, path.basename(a).replace(/\.tar\.gz$/, ''));
+        return function (n) { try { return fs.readFileSync(path.join(d, n), 'utf8'); } catch (e) { return null; } };
+    }
+    function codingLine(text) { var m = /^coding: +(.*)$/m.exec(text || ''); return m ? m[1] : null; }
+    var snap = path.join(dir, 'snapshot-as-user');
+    fs.mkdirSync(snap);
+    ['kombi high_4_1', 'kombi nicht_aktiv', 'kombi unexpected (the folder holds ["high_4_1","high_4_1.tmp"])',
+     'unreadable (/run/variant/kombi holds nothing)', 'unreadable (/run/variant/kombi unreadable)'].forEach(function (line) {
+        fs.writeFileSync(path.join(snap, 'coding.txt'), line + '\n');
+        var g = archive(snap);
+        assert.strictEqual(g('coding.txt'), line + '\n');
+        assert.strictEqual(codingLine(g('aapd-status.txt')), line, g('aapd-status.txt'));
+    });
+    fs.unlinkSync(path.join(snap, 'coding.txt'));
+    var g = archive(snap);
+    assert.strictEqual(g('coding.txt'), null);
+    assert.strictEqual(codingLine(g('aapd-status.txt')), 'unreadable (' + path.join(snap, 'coding.txt') + ' unreadable)', g('aapd-status.txt'));
+    fs.chmodSync(hidden, 0o755);
+    console.log('ok   as the logs service\'s user: the cluster from the root snapshot, the aapd status\'s coding line the same whatever it says; without it, unreadable');
+})();
 
 /* sqlite3 that hangs is killed at 2 s; a missing database or folder is left out */
 fs.writeFileSync(path.join(bin, 'sqlite3'), '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
@@ -243,7 +290,7 @@ cp.execFileSync('rm', ['-rf', path.join(U, 'var/opt/public/sin/recmgr'), path.jo
 var snap3 = path.join(dir, 'snap3');
 fs.mkdirSync(snap3);
 cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'snapshot', snap3], { env: XENV });
-assert.deepStrictEqual(fs.readdirSync(snap3).sort(), ['aapd-crashes.txt', 'core-dumps.txt', 'restartInfo-crashhandler.xml']);
+assert.deepStrictEqual(fs.readdirSync(snap3).sort(), ['aapd-crashes.txt', 'coding.txt', 'core-dumps.txt', 'restartInfo-crashhandler.xml']);
 assert(fs.readFileSync(path.join(snap3, 'core-dumps.txt'), 'utf8').indexOf('kerneldump') < 0);
 console.log('ok   a hung sqlite3 is killed at 2 s; what is absent is left out');
 

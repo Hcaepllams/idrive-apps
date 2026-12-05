@@ -45,7 +45,9 @@ The Store installs it with the app `robertn_waze_cluster`; it requires
 `cluster-render` and `mgu-deploy` (`component.json`, `"requires"`).
 
 **Install.** The deploy tool runs `patchd.js activate` as root. On a car
-coded `KI_KOMBI_VARIANT` 7, or whose coding cannot be read (planned as 7),
+coded `KI_KOMBI_VARIANT` 7 (`high_4_1`, as the firmware's
+`/run/variant/kombi` names it), or whose coding cannot be read (planned as
+7),
 with any carplay build whose edit sites the
 patcher finds and verifies, it plans the patch in memory and arms
 CarPlay's next start, on trial until it has run healthy on that car (see
@@ -94,13 +96,15 @@ on SIGTERM, which restarts the head unit.
 
 **Boot recovery.** If a patch keeps the head unit restarting, the boot step
 stops arming CarPlay's patch in memory (and restores the original aapd)
-before CarPlay (or aapd) starts: after one failed start for a patch not yet
-proven on that car, after two for a proven one. CarPlay comes back without
+before CarPlay (or aapd) starts: after three failed starts for a patch not
+yet proven on that car, after five for a proven one, or, where the head unit
+stays up, at CarPlay's first crash in one start for a patch not yet proven,
+its second for a proven one. CarPlay comes back without
 the map, its Status reads `Removed — head
 unit kept restarting`, and its Patch button applies the patch again
-(PATCH.md "Boot recovery"). A start that ended with no shutdown record,
-after which the head unit was off 3 minutes or more, counts as one that
-ended in order; a crash in it, or a quick restart after it, still counts.
+(PATCH.md "Boot recovery"). A start in which CarPlay ran a healthy minute
+counts as one that ended in order, with or without a shutdown record,
+unless a crash restarted the head unit; so do the Store's restarts.
 Android Auto's patch is removed at the first crash of the patched aapd,
 and aapd is started again after every end, so Android Auto comes back
 without the cluster map; the patch stays off until
@@ -128,7 +132,7 @@ decodes whether or not the map is shown, since the phone sends a keyframe
 only when its stream starts: a render that missed the start shows nothing
 until the phone reconnects. While cluster-render reports the map's target
 parked, waiting or unavailable (the cluster shows other content in the slot,
-the slot is locked, the HUD gives way to BMW's lists), or its host hides it,
+the slot is locked, the HUD gives way to BMW's lists and pop-ups), or its host hides it,
 one picture a second is made and none is sent; the newest goes the moment
 the map is seen again, and is the first one the cluster writes (cluster-
 render's `fresh_ms`) unless the cluster's target cannot wait for it (tiles
@@ -145,7 +149,7 @@ head unit to the size shown (**Size**, 30 % to 85 % of the HUD's width, or
 Standard, about 57 %), moved by **Position**, the corners rounded and a
 night map's background made black, which the HUD shows as nothing. With
 both, the HUD gets up to half the upload budget, only what it uses. The
-HUD map steps aside while BMW's HUD lists show (never for route guidance),
+HUD map steps aside while BMW's HUD lists and pop-ups show (never for route guidance),
 unless **Keep HUD map over BMW's pop-ups** is ticked. **Own settings for
 this driver** gives the driver profile in use its own copy of these
 settings.
@@ -376,7 +380,7 @@ It remounts `/` read-write only for the write.
 make test                         # host tests
 make test-preload                 # libwocpatch.so against a test program, with the unit's toolchain in Docker
 make test-x86                     # the C++ tests with the unit's toolchain in Docker (SSE2 paths)
-make target                       # build/target/waze-on-cluster in Docker, imports checked
+make target                       # build/target/waze-on-cluster and woc-aa-relays in Docker, imports checked
 make test-firmware ROOTFS=<dir>   # DLT capture against the unit's own dlt-daemon in Docker
 ```
 

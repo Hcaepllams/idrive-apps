@@ -87,7 +87,6 @@ static CeilingSettings settings(const std::string &name)
     CeilingSettings s;
     s.path = dir + "/" + name;
     s.firmware = "BMW MGU P18_23w44.2-1-3 mgu-high";
-    s.kombi = "7";
     s.max_kb = 5500;
     s.floor_kb = 2000;
     s.step_kb = 500;
@@ -124,8 +123,8 @@ static void remembered()
     const uint64_t first = run(s, 15, 5500, 5);
     CeilingRecord r;
     const bool parsed = parse_ceiling(slurp(s.path), &r);
-    ok("a removal at 5500: remembered 5000, its firmware and KOMBI variant with it",
-       first == 5500 && parsed && r.ceiling_kb == 5000 && r.clean == 0 && r.firmware == s.firmware && r.kombi == "7");
+    ok("a removal at 5500: remembered 5000, its firmware with it",
+       first == 5500 && parsed && r.ceiling_kb == 5000 && r.clean == 0 && r.firmware == s.firmware);
     ok("the next run starts at 5000", run(s, 0) == 5000);
     run(s, 3, 5000);
     ok("a removal at 5000 in it: 4500", run(s, 0) == 4500);
@@ -201,17 +200,12 @@ static void reset()
     fw.firmware = "BMW MGU P18_24w10.1-1-1 mgu-high";
     ok("another firmware drops it: 5500, the file gone", run(fw, 0) == 5500 && !exists(s.path));
     run(s, 5, 5500);
-    CeilingSettings kombi = s;
-    kombi.kombi = "9";
-    ok("another KOMBI variant drops it", run(kombi, 0) == 5500 && !exists(s.path));
-    run(s, 5, 5500);
     CeilingSettings unknown = s;
-    unknown.kombi = "";
     unknown.firmware = "";
-    ok("unknown ones keep it", run(unknown, 0) == 5000);
+    ok("an unknown one keeps it", run(unknown, 0) == 5000);
     CeilingRecord r;
     parse_ceiling(slurp(s.path), &r);
-    ok("and the file keeps the known ones", r.firmware == s.firmware && r.kombi == "7");
+    ok("and the file keeps the known one", r.firmware == s.firmware);
     put(s.path, "ceiling_kb 4000\nclean_runs 1\n");
     ok("a file without them (older) is kept", run(s, 0) == 4000);
 }
@@ -236,10 +230,9 @@ static void malformed()
     r.ceiling_kb = 3500;
     r.clean = 2;
     r.firmware = "a b";
-    r.kombi = "7";
     CeilingRecord back;
     ok("format and parse round-trip", parse_ceiling(format_ceiling(r), &back) && back.ceiling_kb == 3500 &&
-                                          back.clean == 2 && back.firmware == "a b" && back.kombi == "7");
+                                          back.clean == 2 && back.firmware == "a b");
 }
 
 static void user_set()
@@ -312,17 +305,6 @@ static void readers()
     ok("os-release's PRETTY_NAME", firmware_id(etc) == "BMW MGU 23w44");
     put(etc + "/os-release-id-dlt", "BMW MGU P18_23w44.2-1-3 mgu-high\nmore\n");
     ok("os-release-id-dlt's first line first", firmware_id(etc) == "BMW MGU P18_23w44.2-1-3 mgu-high");
-
-    std::string coding(0x1030, '\0');
-    coding[0x28] = 0x09;
-    coding[0x2c + 0x75a] = (char)(7 << 1 | 1);
-    put(dir + "/coding", coding);
-    ok("KI_KOMBI_VARIANT from a valid coding image", kombi_variant(dir + "/coding") == "7");
-    coding[0x28] = 0x01;
-    put(dir + "/coding", coding);
-    ok("a coding not valid: unknown", kombi_variant(dir + "/coding").empty());
-    put(dir + "/coding", "short");
-    ok("the wrong size: unknown", kombi_variant(dir + "/coding").empty() && kombi_variant(dir + "/none").empty());
 }
 
 static const char kTcp[] =

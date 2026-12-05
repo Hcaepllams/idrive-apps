@@ -108,8 +108,8 @@ HUD's car is as before. When it moves:
   status 1: ...`) show what the KOMBI reports.
 
 What is set in the local conf is taken as it is, with no move: a
-`hud_size` or `hud_yield_slots` of other values than 800x480 and 0x322
-keep `hud` on 0x323 as before `auto`, `hud_slot = 0x373`, `hud_size =
+`hud_size` or `hud_yield_slots` of other values than 800x480 and
+0x321,0x322 keep `hud` on 0x323 as before `auto`, `hud_slot = 0x373`, `hud_size =
 480x240` and
 `hud_yield_slots = 0x371,0x372` force the F Series HUD, and `hud_slot =
 0x323` the standard one. `hud` takes no other slot. `hud_slot = auto` need
@@ -165,10 +165,17 @@ Every client's layers on a target are drawn in that target's scene.
   heartbeats. If the stock map still shows first, `map` takes over from it
   at once, then on its usual steps.
 - **The HUD** and **giving way.** `hud` gives way while the stock HMI shows its lists on the
-  HUD (the media source list, playlists, recent calls), and comes back
-  `hud_yield_ms` (1500) after they go; never for route guidance. A layer
-  with `yield` 0 keeps it shown over them. `hud_yield_slots = 0x321,0x322`
-  also gives way to calls and other pop-ups.
+  HUD (0x322: the media source list, playlists, recent calls) or its
+  pop-ups (0x321: calls, apps' pop-ups such as Traffic Camera Information,
+  the xOffroad and M Drift widgets), and comes back `hud_yield_ms` (1500)
+  after they go; never for route guidance. A layer with `yield` 0 keeps it
+  shown over them. On the standard HUD, `hud_yield_slots = 0x322` gives way
+  to the lists alone (it keeps `hud` on 0x323, "The HUD").
+  `map` gives way the same way
+  while the cluster shows BMW's assisted driving view (slot 0x111), as the
+  stock map does, and comes back `map_yield_ms` (1500) after it goes;
+  `map_yield_slots =` (empty) in the local conf keeps it shown under the
+  view.
 - **Guide hold** (iDrive 7, `guide_hold = 1`, the default). While `map` is
   shown and the stock HMI's CarPlay turn box (content 0x01000310) is in its
   slot (0x105 or 0x103, found by itself with `guide_slots = auto`), the
@@ -216,7 +223,7 @@ within one budget (`src/governor.h`, `kit/upload_pacer.h`):
   it (each with a target shown 10 min in all and no removal) the next drive
   tries one step higher, and keeps it if that drive is clean; a removal
   there keeps the old ceiling and starts the count over. A firmware update
-  or another KOMBI variant forgets it. `upload_kb_per_s` set in the local
+  forgets it. `upload_kb_per_s` set in the local
   conf is the ceiling, and the remembered one is not used.
 - **What the log keeps.** One `INCIDENT` line each time a shown target is
   lost (why, the cap and ceiling, how long it was shown) and when it is
@@ -397,9 +404,13 @@ with it (`Conflicts=`). One systemd unit serves both generations: it runs
 
 ### Supported head units
 
-Every iDrive 7 and iDrive 8 head-unit variant. On a head unit whose variant
-cannot be read (a kernel command line with no `hwvariant=`, or two that
-disagree) the service draws nothing: it stays up holding only its socket, a
+Every iDrive 7 and iDrive 8 head-unit variant, on head-unit software with
+vsomeip 3 (`libvsomeip3.so.3` in `/usr/lib`, which `cluster-render-idrive7`
+links and `cluster-render-idrive8` loads through RAMSES 27's
+`libvsomeip.so.2`; 2019 software has only vsomeip 2). On a head unit whose
+variant cannot be read (a kernel command line with no `hwvariant=`, or two
+that disagree), or whose software has no `libvsomeip3.so.3`, the service
+draws nothing: it stays up holding only its socket, a
 status request gets `not supported on this car (head unit: ...)` and any
 other message an `error` event with that reason.
 

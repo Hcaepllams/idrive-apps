@@ -750,7 +750,12 @@ test('a conflict the install left alone is shown; CarPlay\'s Patch button stays 
         ['not supported on this car (KI_KOMBI_VARIANT 0: no cluster display is coded)', 'Status: Not supported — no cluster display'],
         ['not supported on this cluster (KI_KOMBI_VARIANT 4; the map is made for KI_KOMBI_VARIANT 7)', 'Status: Not supported — this cluster'],
         ['built in on this cluster (KI_KOMBI_VARIANT 9: CarPlay and Android Auto stream the cluster map themselves)', 'Status: Built in'],
-        ['built in on this cluster (KI_KOMBI_VARIANT 10: CarPlay and Android Auto stream the cluster map themselves)', 'Status: Built in']]) {
+        ['built in on this cluster (KI_KOMBI_VARIANT 10: CarPlay and Android Auto stream the cluster map themselves)', 'Status: Built in'],
+        ['not supported on this car (kombi nicht_aktiv: no cluster display is coded)', 'Status: Not supported — no cluster display'],
+        ['not supported on this cluster (kombi high_35up; the map is made for high_4_1)', 'Status: Not supported — this cluster'],
+        ['not supported on this cluster (kombi unexpected; the map is made for high_4_1)', 'Status: Not supported — this cluster'],
+        ['built in on this cluster (kombi ic_box_high: CarPlay and Android Auto stream the cluster map themselves)', 'Status: Built in'],
+        ['built in on this cluster (kombi ic_box_mid: CarPlay and Android Auto stream the cluster map themselves)', 'Status: Built in']]) {
         for (const state of ['unknown', 'original', 'patched']) {
             patch.conflict = conflict;
             patch.announce(state, state === 'patched' ? 'high' : null, null);
@@ -766,6 +771,24 @@ test('a conflict the install left alone is shown; CarPlay\'s Patch button stays 
     patch.conflict = 'in-memory plan unusable: variant: slot 4 is not OTHER';
     patch.announce('unknown', null, null);
     await until('unusable plan', () => c.statusText() === 'Status: Failed — press Patch to try again' && c.canEnable());
+    c.close();
+});
+
+test('head-unit software without vsomeip 3: not supported in both sections, no Patch', async (render, patch) => {
+    const NOT = 'not supported on this car (head unit: software without vsomeip 3 is not supported (no libvsomeip3.so.3))';
+    render.hide = null;
+    render.guideDisabled = 1;
+    render.hud = null;
+    const c = control();
+    c.open();
+    await until('connected', () => c.aa() && c.connectedRender());
+    render.announce('unsupported', NOT);
+    patch.conflict = NOT;
+    patch.aa = { state: 'original', density: 180, densities: [150, 400, 10], conflict: NOT };
+    patch.announce('original', null, null);
+    await until('not supported', () => c.statusText() === 'Status: Not supported on this head unit' && c.aaStatusText() === 'Status: Not supported on this head unit');
+    assert.deepStrictEqual([c.canEnable(), c.canDisable(), c.canEnableAa(), c.canDisableAa()], [false, false, false, false]);
+    assert.strictEqual(c.mapText(), 'Cluster map: Off');
     c.close();
 });
 
@@ -927,6 +950,10 @@ test('Android Auto: its line per state; Patch, Remove patch and zoom only where 
         [{ state: 'original', density: 180, conflict: 'not supported on this cluster (KI_KOMBI_VARIANT 11; the map is made for KI_KOMBI_VARIANT 7)' }, 'Status: Not supported — this cluster', [false, false, false, false]],
         [{ state: 'original', density: 180, conflict: 'built in on this cluster (KI_KOMBI_VARIANT 9: CarPlay and Android Auto stream the cluster map themselves)' }, 'Status: Built in', [false, false, false, false]],
         [{ state: 'original', density: 180, conflict: 'built in on this cluster (KI_KOMBI_VARIANT 10: CarPlay and Android Auto stream the cluster map themselves)' }, 'Status: Built in', [false, false, false, false]],
+        [{ state: 'original', density: 180, conflict: 'not supported on this car (kombi nicht_aktiv: no cluster display is coded)' }, 'Status: Not supported — no cluster display', [false, false, false, false]],
+        [{ state: 'original', density: 180, conflict: 'not supported on this cluster (kombi high_35up; the map is made for high_4_1)' }, 'Status: Not supported — this cluster', [false, false, false, false]],
+        [{ state: 'original', density: 180, conflict: 'built in on this cluster (kombi ic_box_mid: CarPlay and Android Auto stream the cluster map themselves)' }, 'Status: Built in', [false, false, false, false]],
+        [{ state: 'original', density: 180, conflict: 'not supported on this car (head unit: software without vsomeip 3 is not supported (no libvsomeip3.so.3))' }, 'Status: Not supported on this head unit', [false, false, false, false]],
         [{ state: 'patched', dpi: 180, diskCard: 'shown', density: 180, densities: D, removable: true, conflict: 'not supported on this cluster (KI_KOMBI_VARIANT 4; the map is made for KI_KOMBI_VARIANT 7)' },
             'Status: Not supported — this cluster', [false, true, false, false]],
         [{ state: 'unknown', density: 180, densities: D, conflict: 'in-memory plan unusable: readystart: not located' }, 'Status: Failed — press Patch to try again', [true, true, false, false]],

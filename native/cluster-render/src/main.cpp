@@ -119,9 +119,6 @@ bool crs::service_config(const cld::Config &cfg, int generation, ServiceConfig *
     sc.widget_selection_path = cfg.str("id8_widget_selection_path");
     sc.ceiling.user_set = ceiling_set;
     sc.ceiling.firmware = firmware_id("/etc");
-    /* The coding image's layout is iDrive 7's. */
-    if (generation == 7)
-        sc.ceiling.kombi = kombi_variant("/dev/shm/rawcodingdata");
     sc.tcp_tables = {"/proc/net/tcp", "/proc/net/tcp6"};
     return true;
 }

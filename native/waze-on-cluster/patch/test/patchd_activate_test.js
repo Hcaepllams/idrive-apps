@@ -611,7 +611,7 @@ async function main() {
     /* On a car coded 9 or 10 the coding comes first: built in, not this build. */
     headUnit.coding(9);
     st = await daemonStatus();
-    ok('unpatchable binary on a car coded 9: patchd reports it built in', st.conflict === 'built in on this cluster (KI_KOMBI_VARIANT 9: CarPlay and Android Auto stream the cluster map themselves)',
+    ok('unpatchable binary on a car coded 9: patchd reports it built in', st.conflict === 'built in on this cluster (kombi ic_box_high: CarPlay and Android Auto stream the cluster map themselves)',
         JSON.stringify(st));
     headUnit.coding(7);
 
@@ -776,6 +776,20 @@ async function main() {
             rec() === null && !armed() && marker() === null && !r.result.reboot && r.result.conflict === c[2] && ro(), JSON.stringify(r.result));
         headUnit.set(headUnit.HIGH);
     });
+    /* Head-unit software with vsomeip 2 only: the same refusal. */
+    var NO3 = 'not supported on this car (head unit: software without vsomeip 3 is not supported (no libvsomeip3.so.3))';
+    fresh(SRCBUF);
+    headUnit.vsomeip3(false);
+    r = hook('activate');
+    ok('no libvsomeip3: activate plans nothing, no backup, no marker, conflict', r.code === 0 && disk() === sha(SRCBUF) && !fs.existsSync(BAK) &&
+        rec() === null && !armed() && marker() === null && !r.result.reboot && r.result.conflict === NO3 && ro(),
+        JSON.stringify(r.result));
+    st = await daemonStatus();
+    ok('no libvsomeip3: patchd reports the original and the conflict', st.state === 'original' && st.conflict === NO3, JSON.stringify(st));
+    m = await daemonCommand({ cmd: 'apply', panel: 'high', mode: 'avb' }, function (x) { return x.ev === 'refused'; });
+    ok('no libvsomeip3: patchd refuses CarPlay\'s Patch button, nothing planned', m.reason === NO3.slice('not supported on this car ('.length, -1) &&
+        disk() === sha(SRCBUF) && rec() === null && marker() === null && ro(), JSON.stringify(m));
+    headUnit.vsomeip3(true);
     [['MID', headUnit.MID], ['HIGH F', headUnit.HIGHF]].forEach(function (v) {
         fresh(SRCBUF);
         headUnit.set(v[1]);
@@ -1004,7 +1018,7 @@ async function main() {
     ok('a patch in carplay\'s file at the boot step: put back as it ships before carplay starts, planned there and that start armed',
         bootStep.status === 0 && /in-memory patch planned/.test(bootStep.stdout) && /carplay boot check: armed/.test(bootStep.stdout) && disk() === sha(SRCBUF) &&
         armed() && !!toPlan && toPlan.enabled === true && !toPlan.needsPlan && !!inmem.current('carplay') &&
-        JSON.stringify(toPlan.args) === JSON.stringify(['--panel', 'high', '--coding', headUnit.CODING]) && ro(),
+        JSON.stringify(toPlan.args) === JSON.stringify(['--panel', 'high']) && ro(),
         JSON.stringify([bootStep.stdout.slice(-600), toPlan]));
     runs(TGT);
     var watcher2 = cp.spawn(process.execPath, [path.join(__dirname, '..', 'recovery.js')], { env: Object.assign({}, ENV, { WOC_RECOVERY_TICK_MS: '100' }), stdio: 'ignore' });
@@ -1053,10 +1067,10 @@ async function main() {
     /* A car coded with no cluster display or another cluster: the install
      * plans nothing, the conflict; patchd says not supported. A plan made
      * for 7 goes once the car reads another coding. */
-    var NOT = function (v) { return v === 0 ? 'not supported on this car (KI_KOMBI_VARIANT 0: no cluster display is coded)'
-        : v === 9 || v === 10 ? 'built in on this cluster (KI_KOMBI_VARIANT ' + v + ': CarPlay and Android Auto stream the cluster map themselves)'
-        : 'not supported on this cluster (KI_KOMBI_VARIANT ' + v + '; the map is made for KI_KOMBI_VARIANT 7)'; };
-    for (var v of [0, 9, 10, 4, 12]) {
+    var NOT = function (v) { return v === 0 ? 'not supported on this car (kombi nicht_aktiv: no cluster display is coded)'
+        : v === 9 || v === 10 ? 'built in on this cluster (kombi ' + headUnit.NAMES[v] + ': CarPlay and Android Auto stream the cluster map themselves)'
+        : 'not supported on this cluster (kombi ' + headUnit.NAMES[v] + '; the map is made for high_4_1)'; };
+    for (var v of [0, 9, 10, 1, 2]) {
         fresh(SRCBUF);
         headUnit.coding(v);
         r = hook('activate');
@@ -1070,11 +1084,11 @@ async function main() {
     hook('activate');
     headUnitStart();
     ok('recoded: a plan made for 7, running', rec().coding === 7 && armed() && mem() === 'patched', JSON.stringify(rec()));
-    headUnit.coding(4);
+    headUnit.coding(1);
     st = await daemonStatus();
-    ok('recoded 4: patchd reports the patch running and not supported', st.state === 'patched' && st.conflict === NOT(4), JSON.stringify(st));
+    ok('recoded 1: patchd reports the patch running and not supported', st.state === 'patched' && st.conflict === NOT(1), JSON.stringify(st));
     r = hook('activate');
-    ok('recoded 4: the install drops the plan, nothing armed, not supported', r.code === 0 && rec() === null && !armed() && r.result.conflict === NOT(4) && ro(), JSON.stringify(r.result));
+    ok('recoded 1: the install drops the plan, nothing armed, not supported', r.code === 0 && rec() === null && !armed() && r.result.conflict === NOT(1) && ro(), JSON.stringify(r.result));
     headUnit.coding(7);
     for (var bv of [9, 10]) {
         fresh(SRCBUF);
@@ -1109,13 +1123,13 @@ async function main() {
     [['its apply pending', false, true, { patched: true, proven: true }], ['carplay running the file it replaced, no marker', false, false, { patched: true, proven: true }],
      ['started', true, false, { patched: true, proven: true }], ['the Patch button\'s, started', true, false, { patched: true, proven: false }],
      ['an install\'s on trial', true, false, { patched: true, proven: false, trial: true }]].forEach(function (c) {
-        [9, 10, 4].forEach(function (v) {
+        [9, 10, 1].forEach(function (v) {
             earlierOnDisk(c[1], c[2]);
             record.write(TGT, c[3]);
             headUnit.coding(v);
             r = hook('activate');
             var m = rec();
-            ok('coding ' + v + ', an earlier release\'s patch on disk (' + c[0] + '): put back as it ships (' + (v === 4 ? 'not supported' : 'the cluster\'s own map takes over') +
+            ok('coding ' + v + ', an earlier release\'s patch on disk (' + c[0] + '): put back as it ships (' + (v === 1 ? 'not supported' : 'the cluster\'s own map takes over') +
                 '), the backup dropped, nothing planned, / read-only',
                 r.code === 0 && disk() === sha(SRCBUF) && !fs.existsSync(BAK) && m === null && !armed() && r.result.conflict === NOT(v) && /put back as it ships/.test(r.result.status || '') && ro(),
                 JSON.stringify([r.result, m]));

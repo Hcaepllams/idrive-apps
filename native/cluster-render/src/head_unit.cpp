@@ -7,11 +7,14 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <unistd.h>
 #include <vector>
 
 namespace cld {
 
 namespace {
+
+const char *const kNoVsomeip3 = "head unit: software without vsomeip 3 is not supported (no libvsomeip3.so.3)";
 
 std::string unknown(const std::string &why) { return "head unit: unknown variant is not supported (" + why + ")"; }
 
@@ -53,6 +56,14 @@ std::string head_unit_refused()
     ss << f.rdbuf();
     const std::string cmd = ss.str();
     return head_unit_rule(&cmd);
+}
+
+std::string head_unit_vsomeip3_refused()
+{
+    const char *lib = std::getenv("WOC_VSOMEIP3");
+    const bool vsomeip3 = lib && *lib ? access(lib, F_OK) == 0
+                                      : access("/usr/lib/libvsomeip3.so.3", F_OK) == 0 || access("/lib/libvsomeip3.so.3", F_OK) == 0;
+    return vsomeip3 ? "" : kNoVsomeip3;
 }
 
 }  // namespace cld

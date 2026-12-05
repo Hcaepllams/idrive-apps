@@ -5,7 +5,8 @@
  * on iDrive 7 and off on iDrive 8, as shipped too; the HUD's slot auto as
  * shipped and by default (0x323, the F Series HUD's 0x373 its alternate),
  * a slot, a size or yield slots set in the local conf: as before auto, no
- * alternate; id8_<name>_<field> taken
+ * alternate; the map giving way to 0x111 as shipped and by default, to
+ * nothing with map_yield_slots empty; id8_<name>_<field> taken
  * for any target name and each generation-8 field, every other unknown key
  * still refused, and by a Config without the family (waze-on-cluster's)
  * too; key += adding each entry once; a target declared by its keys alone
@@ -173,9 +174,9 @@ int main()
                 }
             return false;
         };
-        const std::vector<uint64_t> standard_yield = {0x322}, f_yield = {0x371, 0x372};
+        const std::vector<uint64_t> standard_yield = {0x321, 0x322}, f_yield = {0x371, 0x372};
         TargetSpec h;
-        ok("hud_slot = auto as shipped: 0x323 at 800x480 giving way to 0x322, the F Series HUD's 0x373 at 480x240 "
+        ok("hud_slot = auto as shipped: 0x323 at 800x480 giving way to 0x321,0x322, the F Series HUD's 0x373 at 480x240 "
            "giving way to 0x371,0x372 its alternate",
            hud(true, {}, &h) && h.slot == 0x323 && h.width == 800 && h.height == 480 && h.yield_slots == standard_yield &&
                h.alt_slot == 0x373 && h.alt_width == 480 && h.alt_height == 240 && h.alt_yield_slots == f_yield);
@@ -193,8 +194,41 @@ int main()
            hud(true, {"hud_size = 640x320"}, &h) && h.slot == 0x323 && h.width == 640 && !h.alt_slot);
         h = TargetSpec();
         ok("hud_yield_slots of its own in the local conf: 0x323, no alternate, as before auto",
-           hud(true, {"hud_yield_slots = 0x321,0x322"}, &h) && h.slot == 0x323 &&
-               h.yield_slots == (std::vector<uint64_t>{0x321, 0x322}) && !h.alt_slot);
+           hud(true, {"hud_yield_slots = 0x322"}, &h) && h.slot == 0x323 &&
+               h.yield_slots == (std::vector<uint64_t>{0x322}) && !h.alt_slot);
+    }
+
+    {
+        /* The iDrive 7 map target's yield slots: the assisted driving view's
+         * 0x111 as shipped and by default, none when the local conf empties
+         * them. */
+        const auto map = [&err](bool shipped_conf, const std::vector<std::string> &pairs, TargetSpec *out) {
+            cld::Config c;
+            define_keys(&c);
+            if (shipped_conf && !c.load("cluster-render.conf", &err))
+                return false;
+            for (const std::string &p : pairs)
+                if (!c.set_pair(p, &err))
+                    return false;
+            std::vector<TargetSpec> t;
+            if (!load_targets(c, 7, &t, &err))
+                return false;
+            for (const TargetSpec &s : t)
+                if (s.name == "map") {
+                    *out = s;
+                    return true;
+                }
+            return false;
+        };
+        const std::vector<uint64_t> adv = {0x111};
+        TargetSpec m;
+        ok("map_yield_slots as shipped: 0x111, 1500 ms",
+           map(true, {}, &m) && m.slot == 0x100 && m.yield_slots == adv && m.yield_ms == 1500);
+        m = TargetSpec();
+        ok("map_yield_slots by default: 0x111", map(false, {}, &m) && m.yield_slots == adv);
+        m = TargetSpec();
+        ok("map_yield_slots = (empty) in the local conf: no yield slots",
+           map(true, {"map_yield_slots ="}, &m) && m.yield_slots.empty());
     }
 
     {

@@ -113,20 +113,20 @@ int main()
     {
         ok("hud_slot = auto as shipped", shipped("hud_slot") == "auto");
         TargetSpec h;
-        h.name = "hud"; h.scene_id = 0x01000400; h.width = 800; h.height = 480; h.yield_slots = {0x322};
+        h.name = "hud"; h.scene_id = 0x01000400; h.width = 800; h.height = 480; h.yield_slots = {0x321, 0x322};
         hud_auto(&h);
         ok("auto: slot 0x323, the F Series HUD's 0x373 its alternate at 480x240 with 0x371,0x372",
-           h.slot == 0x323 && h.width == 800 && h.height == 480 && h.yield_slots == std::vector<uint64_t>{0x322} &&
+           h.slot == 0x323 && h.width == 800 && h.height == 480 && h.yield_slots == (std::vector<uint64_t>{0x321, 0x322}) &&
                h.alt_slot == 0x373 && h.alt_width == 480 && h.alt_height == 240 &&
                h.alt_yield_slots == (std::vector<uint64_t>{0x371, 0x372}) && hud_rules(&h, &err));
         TargetSpec own;
-        own.name = "hud"; own.scene_id = 0x01000400; own.width = 640; own.height = 320; own.yield_slots = {0x321, 0x322};
+        own.name = "hud"; own.scene_id = 0x01000400; own.width = 640; own.height = 320; own.yield_slots = {0x322};
         hud_auto(&own);
         ok("auto: a size and yield slots of the owner's: 0x323, no alternate, as before auto",
            own.slot == 0x323 && !own.alt_slot && own.width == 640 && hud_rules(&own, &err));
         TargetSpec yield;
         yield.name = "hud"; yield.scene_id = 0x01000400; yield.width = 800; yield.height = 480;
-        yield.yield_slots = {0x321, 0x322};
+        yield.yield_slots = {0x322};
         hud_auto(&yield);
         ok("auto: yield slots of the owner's alone: no alternate either", yield.slot == 0x323 && !yield.alt_slot);
     }

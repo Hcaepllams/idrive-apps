@@ -67,6 +67,16 @@ try {
         ok(u[0] + ': --unproven does not get past it', r.code !== 0 && r.out === 'error: refusing: ' + u[2] + '\n' && untouched(), r.out);
     });
 
+    /* Head-unit software with vsomeip 2 only (no libvsomeip3.so.3). */
+    headUnit.set(headUnit.HIGH);
+    headUnit.vsomeip3(false);
+    ok('no libvsomeip3: refused, the variant not given', gate.refused() === gate.NO_VSOMEIP3 && gate.variant() === null, gate.refused());
+    fresh();
+    var nv = plan(['--unproven']);
+    ok('no libvsomeip3: carplay plan refuses with the reason line, writes nothing', nv.code !== 0 && nv.out === 'error: refusing: ' + gate.NO_VSOMEIP3 + '\n' && untouched(), nv.out);
+    headUnit.vsomeip3(true);
+    ok('libvsomeip3 there: runs, HIGH', gate.refused() === null && gate.variant() === 'HIGH', gate.refused());
+
     fresh();
     headUnit.set(headUnit.HIGH);
     run(earlier.script(), ['apply', '--panel', 'high', '--target', tgt, '--yes', '--unproven']);

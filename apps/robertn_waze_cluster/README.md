@@ -74,7 +74,8 @@ The app is in the head unit's display language.
 
 - **HUD map:** what the HUD map is doing.
 - **Keep HUD map over BMW's pop-ups:** unticked (the default), the map steps
-  aside while BMW's media and list pop-ups show on the HUD. Ticked, it
+  aside while BMW's pop-ups and lists show on the HUD (calls, Traffic
+  Camera Information, the media source list). Ticked, it
   stays.
 - **Size:** how wide the map is on the HUD.
 - **Move left / Move right / Move up / Move down** and **Centre:** where the

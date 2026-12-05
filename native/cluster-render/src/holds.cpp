@@ -126,7 +126,7 @@ bool load_holds(const HoldSettings &cfg, const std::vector<uint64_t> &allowed, s
 void hud_auto(TargetSpec *t)
 {
     t->slot = kHudSlot;
-    if (t->width != kHudWidth || t->height != kHudHeight || t->yield_slots != std::vector<uint64_t>{kHudYieldSlot})
+    if (t->width != kHudWidth || t->height != kHudHeight || t->yield_slots != kHudYieldSlots)
         return;   /* a size or yield slots of the owner's: as before auto */
     t->alt_slot = kHudOldSlot;
     t->alt_width = kHudOldWidth;

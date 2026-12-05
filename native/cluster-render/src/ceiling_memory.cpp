@@ -92,8 +92,6 @@ bool parse_ceiling(const std::string &text, CeilingRecord *out)
             r.clean = (int)std::min<long>(v, CeilingMemory::kCleanRuns);
         } else if (key == "firmware") {
             r.firmware = clean_text(value);
-        } else if (key == "kombi_variant") {
-            r.kombi = clean_text(value);
         }
     }
     if (!have)
@@ -108,8 +106,6 @@ std::string format_ceiling(const CeilingRecord &r)
     s += "clean_runs " + std::to_string(r.clean) + "\n";
     if (!r.firmware.empty())
         s += "firmware " + r.firmware + "\n";
-    if (!r.kombi.empty())
-        s += "kombi_variant " + r.kombi + "\n";
     return s;
 }
 
@@ -138,33 +134,6 @@ std::string firmware_id(const std::string &etc_dir)
     return "";
 }
 
-std::string kombi_variant(const std::string &path)
-{
-    /* The coding image CodingShmApp publishes: a 0x2c byte header (flags at
-     * 0x28, 0x09: valid) and the blocks; CodingKOMBI_HUD at block offset
-     * 0x75a, KI_KOMBI_VARIANT bits 1-6 of its first byte. */
-    const size_t kSize = 0x1030, kFlags = 0x28, kAt = 0x2c + 0x75a;
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return "";
-    unsigned char b[kSize + 1];
-    size_t n = 0;
-    for (;;) {
-        const ssize_t r = ::read(fd, b + n, sizeof b - n);
-        if (r < 0 && errno == EINTR)
-            continue;
-        if (r <= 0)
-            break;
-        n += (size_t)r;
-        if (n == sizeof b)
-            break;
-    }
-    ::close(fd);
-    if (n != kSize || (b[kFlags] & 0x0f) != 0x09)
-        return "";
-    return std::to_string((b[kAt] & 0x7e) >> 1);
-}
-
 CeilingMemory::CeilingMemory(const CeilingSettings &s) : s_(s), start_kb_(s.max_kb)
 {
     if (s_.path.empty() || s_.max_kb == 0)
@@ -181,21 +150,16 @@ CeilingMemory::CeilingMemory(const CeilingSettings &s) : s_(s), start_kb_(s.max_
         rec_ = CeilingRecord();
     }
     const bool fw = !s_.firmware.empty() && !rec_.firmware.empty() && s_.firmware != rec_.firmware;
-    const bool kombi = !s_.kombi.empty() && !rec_.kombi.empty() && s_.kombi != rec_.kombi;
-    if (rec_.ceiling_kb && (fw || kombi)) {
-        log_info("upload: remembered ceiling %llu KB/s dropped: %s %s, now %s", (unsigned long long)rec_.ceiling_kb,
-                 fw ? "firmware" : "KOMBI variant", fw ? rec_.firmware.c_str() : rec_.kombi.c_str(),
-                 fw ? s_.firmware.c_str() : s_.kombi.c_str());
+    if (rec_.ceiling_kb && fw) {
+        log_info("upload: remembered ceiling %llu KB/s dropped: firmware %s, now %s", (unsigned long long)rec_.ceiling_kb,
+                 rec_.firmware.c_str(), s_.firmware.c_str());
         rec_ = CeilingRecord();
         save("dropped");
     }
     if (!s_.firmware.empty())
         rec_.firmware = s_.firmware;
-    if (!s_.kombi.empty())
-        rec_.kombi = s_.kombi;
     if (!rec_.ceiling_kb) {
-        log_info("upload: no remembered ceiling (firmware %s, KOMBI variant %s)", or_unknown(s_.firmware),
-                 or_unknown(s_.kombi));
+        log_info("upload: no remembered ceiling (firmware %s)", or_unknown(s_.firmware));
         return;
     }
     const uint64_t base = std::max(s_.floor_kb, std::min(rec_.ceiling_kb, s_.max_kb));
@@ -205,9 +169,9 @@ CeilingMemory::CeilingMemory(const CeilingSettings &s) : s_(s), start_kb_(s.max_
         start_kb_ = std::min(base + s_.step_kb, s_.max_kb);
     }
     log_info("upload: remembered ceiling %llu KB/s, %d of %d clean runs at it%s; this run's ceiling %llu "
-             "(firmware %s, KOMBI variant %s)",
+             "(firmware %s)",
              (unsigned long long)rec_.ceiling_kb, rec_.clean, kCleanRuns, probe_ ? ": probing one step above" : "",
-             (unsigned long long)start_kb_, or_unknown(s_.firmware), or_unknown(s_.kombi));
+             (unsigned long long)start_kb_, or_unknown(s_.firmware));
 }
 
 void CeilingMemory::update(int64_t shown_ms, uint64_t removal_kb)

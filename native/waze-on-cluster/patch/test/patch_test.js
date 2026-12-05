@@ -700,7 +700,7 @@ function codingAndRecord() {
     try {
         fresh();
         r = run(['status', '--target', ct]);
-        ok('coding: status names it', /^coding:\s+KI_KOMBI_VARIANT 7$/m.test(r.out), r.out);
+        ok('coding: status names it', /^coding:\s+kombi high_4_1$/m.test(r.out), r.out);
         r = plan(ct, ['--panel', 'high']);
         ok('coding: variant 7, the plan says the coding is ok', r.code === 0 && !!r.plan && (summaryOf(r.out) || {}).coding === 'ok', r.out);
         /* KI_KOMBI_VARIANT 7 and a coding that cannot be read (as 7) are
@@ -708,7 +708,7 @@ function codingAndRecord() {
          * and every other cluster are refused, --unproven (what earlier
          * releases' records pass) or not. */
         ok('coding: variant 7, the summary names it', (summaryOf(r.out) || {}).variant === 7, r.out);
-        [[function () { car.coding(7, 0x0b); }, /^coding:\s+unreadable \(coding not valid/m],
+        [[function () { car.coding(7, 0x0b); }, /^coding:\s+unreadable \(.* holds nothing\)$/m],
          [function () { car.coding(null); }, /^coding:\s+unreadable \(.* unreadable\)$/m]].forEach(function (c) {
             fresh();
             c[0]();
@@ -720,11 +720,11 @@ function codingAndRecord() {
                 sha256(ct) === ORIG_SHA && rec() === 'none', r.out);
             car.coding(7);
         });
-        [[0, 'not supported on this car (KI_KOMBI_VARIANT 0: no cluster display is coded)'],
-         [9, 'built in on this cluster (KI_KOMBI_VARIANT 9: CarPlay and Android Auto stream the cluster map themselves)'],
-         [10, 'built in on this cluster (KI_KOMBI_VARIANT 10: CarPlay and Android Auto stream the cluster map themselves)'],
-         [4, 'not supported on this cluster (KI_KOMBI_VARIANT 4; the map is made for KI_KOMBI_VARIANT 7)'],
-         [12, 'not supported on this cluster (KI_KOMBI_VARIANT 12; the map is made for KI_KOMBI_VARIANT 7)']].forEach(function (c) {
+        [[0, 'not supported on this car (kombi nicht_aktiv: no cluster display is coded)'],
+         [9, 'built in on this cluster (kombi ic_box_high: CarPlay and Android Auto stream the cluster map themselves)'],
+         [10, 'built in on this cluster (kombi ic_box_mid: CarPlay and Android Auto stream the cluster map themselves)'],
+         [1, 'not supported on this cluster (kombi high_35up; the map is made for high_4_1)'],
+         [2, 'not supported on this cluster (kombi mid_35up_apix; the map is made for high_4_1)']].forEach(function (c) {
             fresh();
             car.coding(c[0]);
             [[], ['--unproven']].forEach(function (extra) {

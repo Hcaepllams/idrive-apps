@@ -24,8 +24,8 @@
  *   - The run starts at the remembered ceiling or the probe, never above
  *     upload_kb_per_s nor below the floor. Reaching upload_kb_per_s removes
  *     the file: nothing is remembered.
- *   - Another firmware or KOMBI variant than the file names (an update, a
- *     cluster swap) drops it. A value that cannot be read is not compared.
+ *   - Another firmware than the file names (an update) drops it. A
+ *     firmware that cannot be read is not compared.
  *   - upload_kb_per_s set in local_conf is the ceiling: the file is neither
  *     used nor changed.
  *
@@ -49,7 +49,7 @@ namespace crs {
 struct CeilingRecord {
     uint64_t ceiling_kb = 0;   /* 0: none */
     int clean = 0;             /* clean runs at it */
-    std::string firmware, kombi;
+    std::string firmware;
 };
 
 /* False, *out untouched, when the text has no valid ceiling_kb. */
@@ -69,13 +69,10 @@ extern CeilingFileCalls ceiling_file_calls;
 /* The firmware's name: the first line of etc_dir/os-release-id-dlt, else
  * PRETTY_NAME in etc_dir/os-release; "" when neither is there. */
 std::string firmware_id(const std::string &etc_dir);
-/* KI_KOMBI_VARIANT in the iDrive 7 coding image at path; "" when it cannot
- * be read or the coding is not valid. */
-std::string kombi_variant(const std::string &path);
 
 struct CeilingSettings {
     std::string path;            /* empty: nothing remembered */
-    std::string firmware, kombi; /* "" unknown */
+    std::string firmware; /* "" unknown */
     uint64_t max_kb = 5500, floor_kb = 2000, step_kb = 500;
     bool user_set = false;       /* upload_kb_per_s set in local_conf */
 };

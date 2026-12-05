@@ -186,14 +186,15 @@ static const char kPopupReason[] = "a stock pop-up shows in its place";
 /* The HMI's route guidance (HmiMain3D's roadbook scenes,
  * CRbIcRemoteActivityBase::getSceneID): on the HUD 0x01000200, 0x01000201,
  * 0x01000210 (BMW's guidance) and 0x01000211; on the cluster 0x01000300,
- * 0x01000301, 0x01000310-0x01000314 (0x01000310: the turn box) and
- * 0x01000360. No target gives way to them in its yield slots. */
+ * 0x01000301 and 0x01000310-0x01000314 (0x01000310: the turn box). No
+ * target gives way to them in its yield slots. The HMI's assisted driving
+ * view (0x01000360, Kombi_SichtAbsichtScene, in 0x111) is not guidance. */
 static bool is_guidance(uint64_t content)
 {
     switch (content) {
     case 0x01000200: case 0x01000201: case 0x01000210: case 0x01000211:
     case 0x01000300: case 0x01000301: case 0x01000310: case 0x01000311:
-    case 0x01000312: case 0x01000313: case 0x01000314: case 0x01000360:
+    case 0x01000312: case 0x01000313: case 0x01000314:
         return true;
     default:
         return false;
@@ -1700,10 +1701,10 @@ void SlotManager::tick(int64_t now_ms)
             continue;
         }
 
-        /* A stock pop-up in a slot the target gives way to, or (on such a
-         * target: the HUD) stock content parked behind it while it doesn't
-         * contend: out of the display at once and not asked for until it has
-         * gone. */
+        /* Stock content shown in a slot the target gives way to (a pop-up,
+         * the assisted driving view), or (on such a target) stock content
+         * parked behind it while it doesn't contend: out of the display at
+         * once and not asked for until it has gone. */
         if (!spec.yield_slots.empty()) {
             if (t.wanted && popup_blocks(i, now_ms)) {
                 if (s == TargetState::Acquiring || s == TargetState::Parked || s == TargetState::Shown ||

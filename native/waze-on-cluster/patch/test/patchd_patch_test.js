@@ -497,7 +497,7 @@ async function main() {
 
     /* CarPlay's Patch button on KI_KOMBI_VARIANT 7 or a coding that cannot
      * be read: no conflict, patched in memory, on trial (boot recovery turns
-     * it off after one failed start until a healthy run). Any other coding:
+     * it off after three failed starts until a healthy run). Any other coding:
      * the conflict, the button plans nothing; a car recoded under a patch
      * reports the conflict while carplay still runs it. */
     setRecmgr(['HBAdasMgu'], true);
@@ -518,12 +518,12 @@ async function main() {
         ok(what + ': after the start it reads patched, no conflict', r.state === 'patched' && !r.conflict, JSON.stringify(r));
         car.coding(7);
     }
-    car.coding(4);
+    car.coding(1);
     r = await status();
-    ok('recoded 4 under a running patch: patched, with the conflict', r.state === 'patched' && /^not supported on this cluster \(KI_KOMBI_VARIANT 4;/.test(r.conflict || ''), JSON.stringify(r));
+    ok('recoded 1 under a running patch: patched, with the conflict', r.state === 'patched' && /^not supported on this cluster \(kombi high_35up;/.test(r.conflict || ''), JSON.stringify(r));
     car.coding(7);
-    for (var cc of [[0, 'not supported on this car (KI_KOMBI_VARIANT 0: no cluster display is coded)'], [9, 'built in on this cluster (KI_KOMBI_VARIANT 9: CarPlay and Android Auto stream the cluster map themselves)'], [10, 'built in on this cluster (KI_KOMBI_VARIANT 10: CarPlay and Android Auto stream the cluster map themselves)'],
-        [4, 'not supported on this cluster (KI_KOMBI_VARIANT 4; the map is made for KI_KOMBI_VARIANT 7)'], [12, 'not supported on this cluster (KI_KOMBI_VARIANT 12; the map is made for KI_KOMBI_VARIANT 7)']]) {
+    for (var cc of [[0, 'not supported on this car (kombi nicht_aktiv: no cluster display is coded)'], [9, 'built in on this cluster (kombi ic_box_high: CarPlay and Android Auto stream the cluster map themselves)'], [10, 'built in on this cluster (kombi ic_box_mid: CarPlay and Android Auto stream the cluster map themselves)'],
+        [1, 'not supported on this cluster (kombi high_35up; the map is made for high_4_1)'], [2, 'not supported on this cluster (kombi mid_35up_apix; the map is made for high_4_1)']]) {
         noInmem();
         nextStart();
         car.coding(cc[0]);
