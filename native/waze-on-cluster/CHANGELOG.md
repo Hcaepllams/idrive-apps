@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+## 0.15.1
+
+With the map on both the cluster and the HUD, the moving HUD map goes as packed blocks while the upload to the cluster is short, so the cluster map keeps more of its frame rate: at 2500 KB/s about 7 frames a second instead of about 5, with the HUD at its 10. The HUD alone still goes exact.
+
+## 0.15.0
+
+A turn card shows the next manoeuvre, the arrival time and the time left
+over the cluster map while the BMW navigation guides, CarPlay's guidance
+included: a turn, a fork, a roundabout's exit or the destination, with the
+distance and the road. It is at the top of the map unless the app's Turn
+card says Below the arrow or Off; until a place is chosen there, Android
+Auto's map, which draws its own turn card, gets none. The card never keeps
+the cluster's map slot by itself: it shows only while the map's video does.
+The arrival time shows only where it agrees with the car's clock plus the
+time left, or as that sum where the phone's is a time zone off; otherwise
+the card has none. Its font's licence (Apache-2.0) is installed with the
+tool.
+
+Apple Maps, Google Maps, Waze and Yandex Maps put the car's arrow in the
+middle of the cluster map: CarPlay's patch gives the phone a narrow safe
+area down the middle of the map (8x368 at 534,72) and asks it for the map
+alone, without its own turn card or arrival time. On a carplay build where
+the patch cannot ask for the map alone, the safe area is 504x368 at 286,72.
+An update plans the patch with the safe area for its build; one set with
+`--safe` is kept.
+
+## 0.14.33
+
+`kombi-net.txt` is collected when you press Save logs; like the rest of the archive it is gathered in RAM and reaches the head unit's flash only inside the saved archive.
+The log file on the head unit's flash takes at most 512 bytes a second (64 KB in reserve), so no run of repeated lines can wear it; the journal still gets every line.
+
 ## 0.14.32
 
 Save logs adds `kombi-net.txt`: the head unit's link to the cluster as it was when the Logs page opened (a ping of the cluster, the IPsec associations and counters, the sockets to it and vsomeipd's lines about its services), so a report of the map going with "display service not available" shows whether the cluster still answers.

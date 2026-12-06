@@ -3,8 +3,7 @@
 Shows your phone's navigation map on the instrument cluster of a BMW with
 iDrive 7. It can also show it on the head-up display (experimental).
 
-- **CarPlay:** Waze, Apple Maps or Google Maps. During a route, Apple Maps
-  and Google Maps also show their arrival-time card on the cluster.
+- **CarPlay:** Waze, Apple Maps, Google Maps or Yandex Maps.
 - **Android Auto:** Google Maps.
 
 Whether your car and its software are supported can differ for CarPlay and
@@ -68,6 +67,13 @@ The app is in the head unit's display language.
   greyed and the page says `Driver profile can't be read`.
 - **Hide BMW's turn box:** ticked (the default), BMW's turn-by-turn box on
   the cluster is hidden while the map shows.
+- **Turn card:** the next manoeuvre (arrow, distance, road), the arrival
+  time and the time left drawn over the cluster map during a route: **At the top** (the
+  default), **Below the arrow** or **Off**. With CarPlay, your phone draws no
+  turn card or arrival time of its own on the cluster map. Android Auto draws
+  its own, so ours shows over it only once you choose a place.
+- **Show an example:** an example turn card on the cluster for 10 seconds,
+  to see where it sits.
 - **Logs:** opens the Logs page (see below).
 
 **HUD**

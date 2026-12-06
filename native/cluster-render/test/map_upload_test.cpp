@@ -722,6 +722,13 @@ static void test_share_pacer()
             got += 136000;
         }
     ok("share pacer: an idle source's rate goes to it", got >= rate * 19 && got <= rate * 20 + rate / 4 + 136000);
+    fed.ready(30000);
+    ok("share pacer: an idle source, not contended (nor is a source)", !fed.contended() && !quiet.contended());
+    quiet.spend((uint64_t)std::max<int64_t>(quiet.allowance(), 0) + 261120);   /* past what it holds */
+    fed.ready(30000);
+    ok("share pacer: a source in debt, contended", fed.contended());
+    fed.ready(31000);
+    ok("share pacer: the debt repaid, not contended", !fed.contended());
     UploadPacer unlimited, free_share;
     free_share.share_of(&unlimited);
     ok("share pacer: an unlimited source's is unlimited", free_share.ready(0) && free_share.allowance() == INT64_MAX);

@@ -58,18 +58,19 @@
  *                          CONTEXTS crashes, where it crashed: signal,
  *                          kernel stack, executable mappings, crash ids and
  *                          summary (aapdCrashesText)
- *       kombi-net.txt      the head unit's link to the cluster (KOMBI), whose
- *                          display service the map needs (kombiNetText):
- *                          a ping of it, strongSwan's IPsec associations
- *                          (ipsec statusall) and its journal, the kernel's
- *                          IPsec counters, the head unit's TCP and UDP
- *                          sockets to it and vsomeipd's journal lines about
- *                          services coming and going. Each command only
- *                          reads, with fixed arguments, no shell, and is
- *                          killed after its time; SPIs, long hex runs and
- *                          hex dumps are left out. The cluster's fault
- *                          codes are not read: that takes diagnostic
- *                          requests to the cluster.
+ *
+ *   node logs_extra.js kombi-net <dir>
+ *       kombi-net.txt, when Save logs makes the archive: the head unit's link
+ *       to the cluster (KOMBI), whose display service the map needs
+ *       (kombiNet): strongSwan's IPsec associations (ipsec statusall) and
+ *       its journal, the kernel's IPsec counters, the head unit's TCP and UDP
+ *       sockets to it, vsomeipd's journal lines about services coming and
+ *       going, and last a ping of it. Each command only reads, with fixed
+ *       arguments, no shell, and is killed after NET_MS; SPIs, long hex runs
+ *       and hex dumps are left out. Run as root it collects them itself;
+ *       otherwise patchd (root) does, asked on its logs socket within
+ *       KOMBI_MS; what went wrong when it did not answer. The cluster's fault
+ *       codes are not read: that takes diagnostic requests to the cluster.
  *
  *   node logs_extra.js patchd <dir>
  *       patchd-logs.json: patchd's carplay, marker and AVB lines, its DLT
@@ -121,6 +122,7 @@ var SQLITE_MS = 2000;
 var SIN = '/var/opt/public/sin';
 var PATCHD_SOCK = process.env.WOC_PATCH_LOGS_SOCK || '/dev/shm/waze-on-cluster/patch-logs.sock';
 var PATCHD_MS = 3000;
+var KOMBI_MS = Number(process.env.WOC_KOMBI_MS) || 45000;
 var PATCHD_MAX = 8 * 1024 * 1024;
 var INCIDENTS = 2000;
 var SCRUB_MS = Number(process.env.WOC_SCRUB_MS) || 60000;
@@ -339,22 +341,6 @@ function contextParts(src) {
     return out.join('\n') + (src.more ? '(cut at ' + CONTEXT_MAX + ' bytes)\n' : '');
 }
 
-/* A tool's output (stdout and stderr), killed after ms, at most max bytes
- * (more: none); note: how it ended when not with exit 0. */
-function runTool(tool, args, ms, max) {
-    var res = cp.spawnSync(tool, args, { cwd: '/', encoding: 'utf8', timeout: ms, killSignal: 'SIGKILL', maxBuffer: max || 4 * CAP,
-        stdio: ['ignore', 'pipe', 'pipe'] });
-    if (res.error)
-        return { out: '', note: '(' + (res.error.code === 'ETIMEDOUT' ? 'killed after ' + ms + ' ms' : tool + ': ' + res.error.code) + ')\n' };
-    return { out: String(res.stdout || '') + String(res.stderr || ''),
-        note: res.status ? '(exit ' + res.status + ')\n' : res.signal ? '(' + res.signal + ')\n' : '' };
-}
-
-function runText(tool, args, ms) {
-    var r = runTool(tool, args, ms);
-    return (r.out || (r.note ? '' : '(no output)\n')) + r.note;
-}
-
 /* IPsec SPIs (8 or 16 hex digits with _i, _o or _r, or after "SPI"), hex
  * runs of 16 or more digits and lines holding a hex dump: left out. */
 function hideKeys(text) {
@@ -384,25 +370,74 @@ function lastLines(r, re, n) {
         (lines.length ? lines.slice(-n).join('\n') + '\n' : '(none)\n') + r.note;
 }
 
-function kombiNetText() {
-    /* the ping last: its packets may make strongSwan set up an association */
-    var t = NET_TOOLS, out = [], at = KOMBI_ADDR;
-    out.push('-- IPsec associations (ipsec statusall; SPIs left out)');
-    out.push(hideKeys(runText(t.stroke, ['statusall'], NET_MS)));
-    out.push('-- strongSwan\'s journal, this boot (the last ' + NET_LINES + ' lines; SPIs left out)');
-    out.push(hideKeys(lastLines(runTool(t.journalctl, ['-b', '-q', '-o', 'short-precise', '--no-pager', '-n', String(NET_LINES),
-        '-u', 'strongswan', '-u', 'ipseccontroller'], NET_MS), /\S/, NET_LINES)));
-    out.push('-- the kernel\'s IPsec counters (/proc/net/xfrm_stat)');
-    out.push(procText(r('/proc/net/xfrm_stat')));
-    out.push('-- the head unit\'s TCP and UDP sockets to ' + at + ' (netstat -tun)');
+/* A tool's output (stdout and stderr), killed after ms, at most max bytes
+ * (more: none), to cb({out, note}); note: how it ended when not with exit
+ * 0. Returns the child, so the caller can kill it. */
+function runTool(tool, args, ms, max, cb) {
+    return cp.execFile(tool, args, { cwd: '/', encoding: 'utf8', timeout: ms, killSignal: 'SIGKILL', maxBuffer: max || 4 * CAP },
+        function (err, stdout, stderr) {
+            var out = String(stdout || '') + String(stderr || '');
+            if (!err) return cb({ out: out, note: '' });
+            if (/maxBuffer/.test(err.message)) return cb({ out: '', note: '(' + tool + ': more than ' + (max || 4 * CAP) + ' bytes)\n' });
+            if (typeof err.code === 'number') return cb({ out: out, note: '(exit ' + err.code + ')\n' });
+            if (err.code) return cb({ out: '', note: '(' + tool + ': ' + err.code + ')\n' });
+            if (err.killed) return cb({ out: '', note: '(killed after ' + ms + ' ms)\n' });
+            cb({ out: out, note: '(' + (err.signal || err.message) + ')\n' });
+        });
+}
+
+function toolText(r) {
+    return (r.out || (r.note ? '' : '(no output)\n')) + r.note;
+}
+
+/* kombi-net.txt's text to cb(text): the commands one after another, the
+ * ping last (its packets may make strongSwan set up an association).
+ * Returns abort(), which kills the command under way and ends it with
+ * cb(null). */
+function kombiNet(cb) {
+    var t = NET_TOOLS, at = KOMBI_ADDR, out = [], child = null, over = false;
     var re = new RegExp('(^|\\s)' + escapeRe(at) + ':');
-    out.push(lastLines(runTool(t.netstat, ['-tun'], NET_MS), re, NET_LINES));
-    out.push('-- vsomeipd\'s journal, this boot: services coming and going (the last ' + NET_LINES + ')');
-    out.push(lastLines(runTool(t.journalctl, ['-b', '-q', '-o', 'short-precise', '--no-pager', '-n', '3000', '-u', 'vsomeipd'], NET_MS,
-        NET_JOURNAL_MAX), /availab|offer|subscri/i, NET_LINES));
-    out.push('-- ping ' + at + ' (2, at most 2 s)');
-    out.push(runText(t.ping, ['-c', '2', '-w', '2', at], NET_MS));
-    return out.join('\n');
+    var journal = ['-b', '-q', '-o', 'short-precise', '--no-pager', '-n'];
+    var steps = [
+        ['-- IPsec associations (ipsec statusall; SPIs left out)',
+            function (k) { return runTool(t.stroke, ['statusall'], NET_MS, 0, function (r) { k(hideKeys(toolText(r))); }); }],
+        ['-- strongSwan\'s journal, this boot (the last ' + NET_LINES + ' lines; SPIs left out)',
+            function (k) {
+                return runTool(t.journalctl, journal.concat([String(NET_LINES), '-u', 'strongswan', '-u', 'ipseccontroller']), NET_MS, 0,
+                    function (r) { k(hideKeys(lastLines(r, /\S/, NET_LINES))); });
+            }],
+        ['-- the kernel\'s IPsec counters (/proc/net/xfrm_stat)',
+            function (k) { k(procText(r('/proc/net/xfrm_stat'))); return null; }],
+        ['-- the head unit\'s TCP and UDP sockets to ' + at + ' (netstat -tun)',
+            function (k) { return runTool(t.netstat, ['-tun'], NET_MS, 0, function (r) { k(lastLines(r, re, NET_LINES)); }); }],
+        ['-- vsomeipd\'s journal, this boot: services coming and going (the last ' + NET_LINES + ')',
+            function (k) {
+                return runTool(t.journalctl, journal.concat(['3000', '-u', 'vsomeipd']), NET_MS, NET_JOURNAL_MAX,
+                    function (r) { k(lastLines(r, /availab|offer|subscri/i, NET_LINES)); });
+            }],
+        ['-- ping ' + at + ' (2, at most 2 s)',
+            function (k) { return runTool(t.ping, ['-c', '2', '-w', '2', at], NET_MS, 0, function (r) { k(toolText(r)); }); }],
+    ];
+    function next(i) {
+        if (over) return;
+        if (i === steps.length) { over = true; return cb(out.join('\n')); }
+        out.push(steps[i][0]);
+        var done = false;
+        var started = steps[i][1](function (text) {
+            done = true;
+            child = null;
+            out.push(text);
+            next(i + 1);
+        });
+        if (!done) child = started;   /* a step done at once has started the next one's child */
+    }
+    next(0);
+    return function abort() {
+        if (over) return;
+        over = true;
+        if (child) try { child.kill('SIGKILL'); } catch (e) { /* gone */ }
+        cb(null);
+    };
 }
 
 function snapshot(dir) {
@@ -413,7 +448,6 @@ function snapshot(dir) {
         ['recmgr-crashes.txt', crashesText],
         ['core-dumps.txt', dumpsText],
         ['aapd-crashes.txt', aapdCrashesText],
-        ['kombi-net.txt', kombiNetText],
     ]);
 }
 
@@ -462,6 +496,40 @@ function patchdLogs(sock, file, ms, cb) {
     });
     c.on('error', function (e) { finish('patchd: ' + (e.code || e.message)); });
     c.on('close', function () { finish('patchd closed without an answer'); });
+}
+
+/* kombi-net.txt into dir (kombiNet, above), then cb(): collected here as
+ * root, otherwise asked of patchd on sock within ms. */
+function kombiNetFile(dir, sock, ms, cb) {
+    function write(text) {
+        try { put(dir, 'kombi-net.txt', text); } catch (e) { /* the archive goes on without it */ }
+        cb();
+    }
+    if (process.getuid && process.getuid() === 0) return kombiNet(write);
+    var buf = '', done = false, c = net.connect(sock);
+    function finish(text) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        c.destroy();
+        write(text);
+    }
+    var timer = setTimeout(function () { finish('(patchd did not answer in ' + ms + ' ms)\n'); }, ms);
+    c.setEncoding('utf8');
+    c.on('connect', function () { c.write(JSON.stringify({ cmd: 'kombi-net' }) + '\n'); });
+    c.on('data', function (d) {
+        buf += d;
+        if (buf.length > PATCHD_MAX) return finish('(patchd\'s answer past ' + PATCHD_MAX + ' bytes)\n');
+        var i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+            var msg = null;
+            try { msg = JSON.parse(buf.slice(0, i)); } catch (e) { /* not a message */ }
+            buf = buf.slice(i + 1);
+            if (msg && msg.ev === 'kombi-net' && typeof msg.text === 'string') return finish(msg.text);
+        }
+    });
+    c.on('error', function (e) { finish('(patchd: ' + (e.code || e.message) + ')\n'); });
+    c.on('close', function () { finish('(patchd closed without an answer)\n'); });
 }
 
 /* ---- incidents --------------------------------------------------------------- */
@@ -678,14 +746,16 @@ if (require.main === module) {
     if (cmd === 'report' && dir) report(dir);
     else if (cmd === 'snapshot' && dir) snapshot(dir);
     else if (cmd === 'snapshot') snapshotInPlace();
+    else if (cmd === 'kombi-net' && dir) kombiNetFile(dir, PATCHD_SOCK, KOMBI_MS, function () {});
     else if (cmd === 'patchd' && dir) patchdLogs(PATCHD_SOCK, path.join(dir, 'patchd-logs.json'), PATCHD_MS, function (e) { if (e) process.exit(1); });
     else if (cmd === 'incidents' && dir) fs.writeFileSync(path.join(dir, 'incidents.txt'), incidentsText(dir, Date.now()), { mode: 0o640 });
     else if (cmd === 'scrub' && dir && process.argv[4]) scrubDir(dir, process.argv[4], SCRUB_MS);
     else {
-        process.stderr.write('usage: logs_extra.js report <dir> | snapshot [dir] | patchd <dir> | incidents <dir> | scrub <from> <to>\n');
+        process.stderr.write('usage: logs_extra.js report <dir> | snapshot [dir] | kombi-net <dir> | patchd <dir> | incidents <dir> | scrub <from> <to>\n');
         process.exit(2);
     }
 }
 
 module.exports = { scrub: scrub, readSource: readSource, redact: redact, report: report, snapshot: snapshot, CAP: CAP, ROWS: ROWS, ENTRIES: ENTRIES, SQLITE_MS: SQLITE_MS,
-    Scrubber: Scrubber, scrubDir: scrubDir, incidentsText: incidentsText, patchdLogs: patchdLogs, PATCHD_MS: PATCHD_MS };
+    Scrubber: Scrubber, scrubDir: scrubDir, incidentsText: incidentsText, patchdLogs: patchdLogs, PATCHD_MS: PATCHD_MS,
+    kombiNet: kombiNet };

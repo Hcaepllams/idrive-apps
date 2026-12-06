@@ -10,7 +10,9 @@
  * or is open, also through a failed status, and not otherwise. Runs the real
  * patchd.js on a temporary socket with a short retry delay. Every patchd it
  * starts is stopped when it exits, also on a failure or exception; it checks
- * that by running itself with an injected fault.
+ * that by running itself with an injected fault. The logs socket answers
+ * logs and kombi-net (one collection at a time, logs answered meanwhile)
+ * and nothing else.
  *
  *   node patchd_dlt_test.js
  */
@@ -284,7 +286,10 @@ async function main() {
      * they run alongside the cases below, and end before the backoff case,
      * whose timing runs with nothing else in parallel. */
     var faultRuns = FAULT ? null : ['early', 'late', 'uncaught'].map(faultRun);
-    var p = startPatchd('a', FAKE);
+    /* kombi-net's tools: stand-ins, stroke taking a second */
+    fs.writeFileSync(path.join(BIN, 'slow-stroke'), '#!/bin/sh\nsleep 1\necho "kombi[3]: ESTABLISHED"\n', { mode: 0o755 });
+    var p = startPatchd('a', FAKE, { WOC_PING: 'true', WOC_NETSTAT: 'true', WOC_STROKE: path.join(BIN, 'slow-stroke'),
+        WOC_JOURNALCTL: path.join(BIN, 'journalctl') });
     if (FAULT === 'early') throw new Error('injected early fault');
     var r;
 
@@ -328,6 +333,17 @@ async function main() {
     ok('logs socket: one reply with the rings and DLT health, no state', got.length === 1 && got[0].ev === 'logs' &&
         got[0].carplay.length === 1 && got[0].avb.length === 1 && got[0].dlt.state === 'receiving' && Array.isArray(got[0].patchd) &&
         !('patch' in got[0]) && !('aa' in got[0]), JSON.stringify(got).slice(0, 300));
+    /* kombi-net on the logs socket: collected then, one at a time, without
+     * holding up the logs answer */
+    var t0 = Date.now();
+    var both = Promise.all([logsSock(ls, '{"cmd":"kombi-net"}\n'), sleep(200).then(function () { return logsSock(ls, '{"cmd":"kombi-net"}\n'); }),
+        sleep(300).then(function () { return logsSock(ls, '{"cmd":"logs"}\n').then(function (g) { return { g: g, ms: Date.now() - t0 }; }); })]);
+    var kn = await both;
+    ok('logs socket: kombi-net collected and answered', kn[0].length === 1 && kn[0][0].ev === 'kombi-net' &&
+        /-- IPsec associations[^\n]*\nkombi\[3\]: ESTABLISHED/.test(kn[0][0].text) && /-- ping /.test(kn[0][0].text), JSON.stringify(kn[0]).slice(0, 400));
+    ok('logs socket: a second kombi-net meanwhile told another is under way', kn[1].length === 1 &&
+        kn[1][0].text === '(another collection is under way)\n', JSON.stringify(kn[1]));
+    ok('logs socket: logs answered at once while kombi-net runs', kn[2].g.length === 1 && kn[2].g[0].ev === 'logs' && kn[2].ms < 900, kn[2].ms + ' ms');
     got = await logsSock(ls, '{"cmd":"revert"}\n');
     ok('logs socket: another command gets nothing', got.length === 0, JSON.stringify(got));
     got = await logsSock(ls, '{"cmd":"status"}\n');

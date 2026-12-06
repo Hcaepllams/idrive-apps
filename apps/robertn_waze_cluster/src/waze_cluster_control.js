@@ -36,7 +36,9 @@
  *                        "busy"|"error","panel":"high"|"mid"|null,"mode","res","safe",
  *                        "carplay","reason","pending","conflict","recovered","busy","restart","aa","wifi"}
  *                       res "WxH" and safe "WxH+X+Y": the advertised size and
- *                       its safe area (a daemon before the safe area omits safe)
+ *                       its safe area, safe null while it is the default the
+ *                       daemon plans for that build (a daemon before the safe
+ *                       area omits safe)
  *                       carplay "deferred": the patch is written but takes effect
  *                       only at the next head-unit start (a restart is needed)
  *                       pending "apply" | "revert": which change waits for it
@@ -74,7 +76,7 @@
  * whenever the CarPlay stream flows, and takes it down when the stream stops,
  * whether or not this app is open; its status says which. CarPlay's Patch button applies
  * the one patch configuration (high panel, the resolution SIZE the render
- * displays with its guidance safe area SAFE, the stock media-bus sink), and
+ * displays with the daemon's default safe area, the stock media-bus sink), and
  * Remove patch reverts it, which is what turns the map off. Installing the tool
  * writes the same patch, which takes effect at the next head-unit start. The
  * patch daemon is a new root service that may not be running until then, so
@@ -96,14 +98,15 @@ const BOOT_ID_PATH = '/proc/sys/kernel/random/boot_id';
 const RETRY_MS = 1000;
 /* One Zoom in or Zoom out press, in dpi: the densities' own step. */
 const ZOOM_STEP = 10;
+/* The turn card over the map: where the render draws it, in the order the
+ * app's button steps through, and how long the example stays. */
+const TURN_CARD_MODES = ['off', 'bottom', 'top'];
+const TURN_CARD_EXAMPLE_MS = 10000;
 /* Why a restart failed, by patchd's code (English keys of src/i18n.js). */
 const RESTART_FAILED = { refused: 'not accepted', stayed: 'the head unit stayed on', error: 'command failed' };
 
 /* The native central-map slot's size, which the patch advertises to the phone. */
 const SIZE = '1088x480';
-/* The safe area CarPlay's Patch button writes: where the phone keeps its guidance UI,
- * inside the part of the map the gauges leave visible. */
-const SAFE = '504x368+286+72';
 /* The HUD map's size: HUD_STEP_PCT steps from HUD_MIN_PCT to HUD_MAX_PCT (85 %, the widest the HUD shows
  * whole), HUD_SIZE_STEPS of them. Standard (0) counts as HUD_STANDARD_PCT, about what the fitted box is. */
 const HUD_MIN_PCT = 30, HUD_MAX_PCT = 85, HUD_STEP_PCT = 5, HUD_STANDARD_PCT = 57;
@@ -529,6 +532,8 @@ class WazeClusterControl extends EventEmitter {
     /* Close both; the tools keep running. */
     close() {
         clearTimeout(this._askedPosTimer);
+        clearTimeout(this._turnCardExample);
+        this._turnCardExample = null;
         this._askedPos = null;
         this._stored = null;
         this._isOpen = false;
@@ -901,11 +906,58 @@ class WazeClusterControl extends EventEmitter {
     }
 
     /* A patch other than the one CarPlay's Patch button writes: another capture sink,
-     * panel, size or safe area, from an older app, or the cluster map URL without
-     * the arrival-time card. */
+     * panel or size, a safe area other than the daemon's default (which it reports as
+     * none), or the URLs the phone is asked for in a form an earlier release wrote. */
     _outdated(ps) {
         return !!((ps.mode && ps.mode !== 'avb') || (ps.panel && ps.panel !== 'high') ||
-            (ps.res && ps.res !== SIZE) || (ps.safe && ps.safe !== SAFE) || ps.mapurl === 'no-eta');
+            (ps.res && ps.res !== SIZE) || ps.safe || ps.mapurl === 'outdated');
+    }
+
+    /* ---- the turn card over the map ---- */
+    /* Where the render draws the turn card, as it last said: 'off',
+     * 'bottom' or 'top'; null while it has not (not connected, or a tool
+     * without the card). */
+    turnCard() {
+        const v = this.renderStatus && this.renderStatus.turn_card;
+        return TURN_CARD_MODES.indexOf(v) >= 0 ? v : null;
+    }
+
+    turnCardText() {
+        const names = { off: t('Off'), bottom: t('Below the arrow'), top: t('At the top') };
+        const mode = this.turnCard();
+        return t('Turn card: {0}', mode === null ? '\u2014' : names[mode]);
+    }
+
+    /* The card follows the map on the cluster. */
+    canSetTurnCard() {
+        return this.turnCard() !== null && this.clusterOn() !== false;
+    }
+
+    /* The next of off, below the arrow, at the top; the render's next
+     * status shows it. */
+    nextTurnCard() {
+        if (this.canSetTurnCard()) {
+            const next = TURN_CARD_MODES[(TURN_CARD_MODES.indexOf(this.turnCard()) + 1) % TURN_CARD_MODES.length];
+            this.render.send({ cmd: 'turn_card', mode: next });
+        }
+    }
+
+    canShowTurnCardExample() {
+        return this.canSetTurnCard() && this.turnCard() !== 'off';
+    }
+
+    /* An example manoeuvre on the card for TURN_CARD_EXAMPLE_MS, to see
+     * where it lands on the cluster. */
+    showTurnCardExample() {
+        if (!this.canShowTurnCardExample()) {
+            return;
+        }
+        this.render.send({ cmd: 'maneuver', kind: 'left', distance: '200 m', road: t('Example street') });
+        clearTimeout(this._turnCardExample);
+        this._turnCardExample = setTimeout(() => {
+            this._turnCardExample = null;
+            this.render.send({ cmd: 'maneuver', kind: 'none' });
+        }, TURN_CARD_EXAMPLE_MS);
     }
 
     /* ---- BMW's turn box ---- */
@@ -1343,5 +1395,5 @@ class WazeClusterControl extends EventEmitter {
 module.exports = {
     WazeClusterControl, LineSocket,
     RENDER_PATH, PATCH_PATH, PENDING_PATH, AA_PENDING_PATH, BOOT_ID_PATH,
-    SIZE, SAFE, ZOOM_STEP, RESTART_FAILED, SHOWN_ON, HUD_SIZE_STEPS, renderCommands
+    SIZE, ZOOM_STEP, RESTART_FAILED, SHOWN_ON, HUD_SIZE_STEPS, renderCommands
 };

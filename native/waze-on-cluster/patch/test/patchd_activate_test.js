@@ -226,6 +226,23 @@ function fresh(buf) {
 /* The patch an earlier release's install wrote to the file (IC_HIGH, the
  * stock AVB sink), with our backup and its record. */
 function earlierPatch() { patcher(['apply', '--target', TGT, '--panel', 'high', '--coding', headUnit.CODING, '--yes']); }
+/* An earlier release's app patch `b` (carplay 22.28.3) with this version's
+ * bytes where they differ: the safe area 8x368 at (534,72) and the ShowUI
+ * URL asking for the map alone (PATCH.md, Edits 4 and 6). */
+function asThisVersion(b) {
+    Buffer.from('0000000008000000', 'hex').copy(b, 0x20ca66); Buffer.from('7001000016024800', 'hex').copy(b, 0x20ca74);
+    Buffer.alloc(64).copy(b, 0x2908a0); b.write('mCinemoCarPlay->ShowUI(\0maps:/car/instrumentcluster/map', 0x2908a0, 'latin1');
+    return b;
+}
+/* Whether the app as published up to 0.6.21 calls patchd's status ps
+ * outdated (its waze_cluster_control.js _outdated, word for word but for
+ * its SIZE and SAFE): an update of the tool alone must not trip it. */
+function publishedAppOutdated(ps) {
+    return !!((ps.mode && ps.mode !== 'avb') || (ps.panel && ps.panel !== 'high') ||
+        (ps.res && ps.res !== '1088x480') || (ps.safe && ps.safe !== '504x368+286+72') || ps.mapurl === 'no-eta');
+}
+/* carplay on disk replaced by `b`, as an earlier release's patch left it. */
+function putTarget(b) { fs.writeFileSync(TGT + '.older', b, { mode: 0o755 }); fs.renameSync(TGT + '.older', TGT); }
 
 /* patchd started (as at a head-unit start), and its first status. */
 function daemonStatus() { return daemonCommand(null, function (m) { return m.ev === 'status'; }); }
@@ -283,7 +300,7 @@ async function main() {
     ok('fresh: nothing started, stopped, killed or rebooted', changes().length === 0, changes().join('; '));
     st = await daemonStatus();
     ok('fresh: patchd reports the pending apply', st.state === 'unknown' && st.pending === 'apply' &&
-        st.carplay === 'deferred' && !st.conflict && st.res === '1088x480' && st.mapurl === 'eta', JSON.stringify(st));
+        st.carplay === 'deferred' && !st.conflict && st.res === '1088x480' && st.mapurl === 'map', JSON.stringify(st));
 
     /* The install run again (a reinstall or a rollback's activate): nothing changes. */
     before = disk();
@@ -295,8 +312,10 @@ async function main() {
     /* The head-unit start: carplay's start is armed, its memory holds the plan. */
     ok('patched: the head-unit start runs the patch in memory', headUnitStart() === 'patched' && mem() === 'patched');
     st = await daemonStatus();
-    ok('patched: patchd reports patched, avb, high, the map URL with ETA, nothing pending', st.state === 'patched' && st.mode === 'avb' && st.panel === 'high' &&
-        st.mapurl === 'eta' && !st.pending && !st.carplay, JSON.stringify(st));
+    ok('patched: patchd reports patched, avb, high, the map alone, nothing pending', st.state === 'patched' && st.mode === 'avb' && st.panel === 'high' &&
+        st.mapurl === 'map' && !st.pending && !st.carplay, JSON.stringify(st));
+    ok('patched: the default safe area reported as none, which the published app (0.6.21) does not call outdated', st.safe === null && st.res === '1088x480' &&
+        !publishedAppOutdated(st), JSON.stringify(st));
     before = disk();
     r = hook('activate');
     ok('patched: activate changes nothing, asks for nothing', r.code === 0 && disk() === before && !r.result.reboot && marker() === null && armed(), JSON.stringify(r.result));
@@ -403,22 +422,34 @@ async function main() {
 
     /* An earlier release's patch on disk, with our backup, carplay running
      * it: the file reverted from the backup, the backup dropped, the plan
-     * armed; the running carplay's memory holds the plan's bytes, so
-     * nothing is pending. */
+     * armed. As earlier releases wrote it (the safe area 504x368 at
+     * (286,72), the ShowUI URL with ETA) it is not the plan's bytes, so the
+     * plan waits for carplay's next start; with the plan's bytes the
+     * running carplay's memory holds the plan, so nothing is pending. */
     fresh(SRCBUF);
     earlierPatch();
     headUnitStart();
+    r = hook('activate');
+    ok('earlier release\'s patch as it wrote it: reverted from our backup, the backup dropped, the plan armed, pending', r.code === 0 && disk() === sha(SRCBUF) &&
+        !fs.existsSync(BAK) && armed() && rec().enabled === true && marker() && marker().action === 'apply' && mem() === 'mixed', JSON.stringify(r.result));
+    st = await daemonStatus();
+    ok('earlier release\'s patch as it wrote it: patchd reports the pending apply of the plan, its safe area and the map alone', st.pending === 'apply' &&
+        st.carplay === 'deferred' && st.safe === null && st.res === '1088x480' && st.mapurl === 'map', JSON.stringify(st));
+    fresh(SRCBUF);
+    earlierPatch();
+    putTarget(asThisVersion(fs.readFileSync(TGT)));
+    headUnitStart();
     patchedIno = ino(TGT);
     r = hook('activate');
-    ok('earlier release\'s patch: reverted from our backup, the backup dropped, the plan armed, nothing pending', r.code === 0 && disk() === sha(SRCBUF) &&
+    ok('earlier release\'s patch with the plan\'s bytes: reverted from our backup, the backup dropped, the plan armed, nothing pending', r.code === 0 && disk() === sha(SRCBUF) &&
         !fs.existsSync(BAK) && !fs.existsSync(TGT + '.woc-orig.json') && armed() && rec().enabled === true && marker() === null && !r.result.reboot,
         JSON.stringify(r.result));
-    ok('earlier release\'s patch: carplay\'s running file stays linked while it runs, / read-only', ino(RUNNING) === patchedIno && mem() === 'patched' && ro());
+    ok('earlier release\'s patch with the plan\'s bytes: carplay\'s running file stays linked while it runs, / read-only', ino(RUNNING) === patchedIno && mem() === 'patched' && ro());
     st = await daemonStatus();
-    ok('earlier release\'s patch: patchd reports patched, nothing pending', st.state === 'patched' && st.mode === 'avb' && !st.pending, JSON.stringify(st));
+    ok('earlier release\'s patch with the plan\'s bytes: patchd reports patched, nothing pending', st.state === 'patched' && st.mode === 'avb' && !st.pending, JSON.stringify(st));
     headUnitStart();
     st = await daemonStatus();
-    ok('earlier release\'s patch: after the start patchd removed the unused link, carplay runs the plan', !fs.existsSync(RUNNING) && mem() === 'patched' &&
+    ok('earlier release\'s patch with the plan\'s bytes: after the start patchd removed the unused link, carplay runs the plan', !fs.existsSync(RUNNING) && mem() === 'patched' &&
         st.state === 'patched' && ro(), JSON.stringify(st));
 
     /* An older patch of ours (before the resolution edit), with our backup:
@@ -438,7 +469,7 @@ async function main() {
     /* The patches 0.9.11-0.10.1 (the map URL alone) and 0.10.2-0.10.3 (the
      * URL with ETA alone) wrote, running: patchd reports each as needing the
      * Patch button; an update's activate reverts the file and arms the plan,
-     * pending, after which patchd reports the URLs with ETA; a removal
+     * pending, after which patchd reports the map alone; a removal
      * reverts each to the original. */
     var FULL = path.join(dir, 'full', 'carplay');
     fs.mkdirSync(path.dirname(FULL));
@@ -458,13 +489,14 @@ async function main() {
         fs.writeFileSync(TGT, relBuf);
         headUnitStart();
         st = await daemonStatus();
-        ok(what + ': patchd reports patched, the URLs needing the Patch button', st.state === 'patched' && st.mapurl === 'no-eta' && !st.pending, JSON.stringify(st));
+        ok(what + ': patchd reports patched, the URLs needing the Patch button', st.state === 'patched' && st.mapurl === 'outdated' && !st.pending, JSON.stringify(st));
         r = hook('activate');
         ok(what + ': activate reverts the file and arms the plan, pending', r.code === 0 && disk() === sha(SRCBUF) && !fs.existsSync(BAK) && armed() &&
             marker() && marker().action === 'apply', JSON.stringify(r.result));
         headUnitStart();
         st = await daemonStatus();
-        ok(what + ': after the start patchd reports the URLs with ETA', st.state === 'patched' && st.mapurl === 'eta' && !st.pending, JSON.stringify(st));
+        ok(what + ': after the start patchd reports the map alone, the default safe area as none: not outdated to the published app (0.6.21)',
+            st.state === 'patched' && st.mapurl === 'map' && st.safe === null && !st.pending && !publishedAppOutdated(st), JSON.stringify(st));
         fresh(SRCBUF);
         earlierPatch();
         fs.writeFileSync(TGT, relBuf);
@@ -904,7 +936,7 @@ async function main() {
         edits.forEach(function (e) { current.copy(b, e[0], e[0], e[0] + e[1]); });
         return earlierRelease(b);
     }
-    r = earlierRelease(current);
+    r = earlierRelease(asThisVersion(Buffer.from(current)));
     ok('migration: this version\'s patch recorded proven by an earlier release: reverted, the plan proven (the car ran these bytes healthy), nothing pending',
         r.code === 0 && !r.result.reboot && disk() === sha(SRCBUF) && JSON.stringify(trial()) === JSON.stringify({ enabled: true, proven: true, trial: false }) &&
         marker() === null, JSON.stringify([r.result, trial()]));
@@ -940,7 +972,8 @@ async function main() {
     })();
     /* The safe area 0.10.6 wrote (476x306 at 306,72), in place of this version's. */
     function safe0106(b) { Buffer.from('00000000dc010000', 'hex').copy(b, 0x20ca66); Buffer.from('3201000032014800', 'hex').copy(b, 0x20ca74); return b; }
-    var olderPatches = [['an older patch with the URL edits and the stock geometry', function () { return olderRelease(URLS); }],
+    var olderPatches = [['the patch 0.10.4-0.10.12 wrote (the safe area 504x368, the ShowUI URL with ETA)', function () { return earlierRelease(Buffer.from(current)); }],
+        ['an older patch with the URL edits and the stock geometry', function () { return olderRelease(URLS); }],
         ['0.10.6\'s patch', function () { return earlierRelease(safe0106(Buffer.from(current))); }],
         ['a patch without the URL edits', function () { return olderRelease(RES); }],
         ['0.9.11\'s patch', function () { return olderRelease(RES.concat(URLS.slice(0, 2))); }]];

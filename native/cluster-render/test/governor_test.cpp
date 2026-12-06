@@ -10,9 +10,11 @@
  * step down a removal took holds the cap 10 min; a removal stepping it down
  * from above 4000 KB/s bars that level for the run, at or below 4000 KB/s it
  * comes back; evidence with no upload going is not counted; the reason names
- * the evidence. */
+ * the evidence; evidence of one kind every frame is logged once every 10 s,
+ * saying how many were not, and still counted each time. */
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "../src/governor.h"
 
@@ -328,8 +330,40 @@ static void unlimited()
     ok("no ceiling (0): stays unlimited", g.cap() == 0);
 }
 
+/* A flush refused every frame for 15 s: two lines, the second saying how
+ * many were not logged; every one still counted. */
+static void evidence_logged_every_10_s()
+{
+    Governor g{GovernorConfig()};
+    uint64_t seq = 0;
+    std::vector<std::string> before;
+    cld::log_lines_since(&seq, &before);
+    const int64_t t0 = 5000000;
+    const uint64_t cap0 = g.cap();
+    g.activity(t0);
+    for (int64_t t = t0; t < t0 + 15000; t += 33) {
+        g.activity(t);
+        g.evidence(Evidence::FlushFailure, t, "map");
+    }
+    g.tick(t0 + 15000);
+    std::vector<std::string> lines;
+    cld::log_lines_since(&seq, &lines);
+    int refused = 0;
+    bool more = false;
+    for (const std::string &l : lines)
+        if (l.find("upload: flush refused: map") != std::string::npos) {
+            refused++;
+            more = more || l.find("more not logged") != std::string::npos;
+        }
+    ok(("a flush refused every frame for 15 s: logged twice, the second with how many were not (" +
+        std::to_string(refused) + ")")
+           .c_str(),
+       refused == 2 && more && g.cap() < cap0);
+}
+
 int main()
 {
+    evidence_logged_every_10_s();
     no_single_error();
     removal_steps_down();
     evidence_adds_up();

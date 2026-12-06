@@ -448,6 +448,7 @@ void RamsesConsole::feed(const char *s, size_t n, int64_t now_ms)
         e.ms = now_ms;
         events_.push_back(e);
     }
+    bool kept = false;
     if (raw) {
         if (raw_since_ms_ < 0 || now_ms - raw_since_ms_ >= 60000) {
             raw_since_ms_ = now_ms;
@@ -456,11 +457,12 @@ void RamsesConsole::feed(const char *s, size_t n, int64_t now_ms)
         if (raw_minute_ < kRawPerMinute) {
             raw_minute_++;
             raw_.push_back(line);
+            kept = true;
         } else {
-            raw_dropped_++;
+            raw_dropped_++;   /* told with the next line kept or event */
         }
     }
-    if (wake_[1] >= 0) {
+    if ((event || kept) && wake_[1] >= 0) {
         const char c = 0;
         const ssize_t w = write(wake_[1], &c, 1);
         (void)w;

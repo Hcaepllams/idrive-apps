@@ -315,7 +315,7 @@ async function main() {
     patcher(['apply', '--target', TGT, '--panel', 'high', '--sink', UDP_SINK, '--coding', car.CODING, '--yes']);
     r = await status();
     ok('status: an earlier release\'s full patch on disk is patched, res 1088x480', r.state === 'patched' && r.mode === 'udp' && r.res === '1088x480' && !r.reason, JSON.stringify(r));
-    ok('status: an earlier release\'s full patch on disk carries the default safe area', r.safe === '504x368+286+72', JSON.stringify(r));
+    ok('status: an earlier release\'s full patch on disk carries the safe area it wrote, not this version\'s default on this build: reported as it is', r.safe === '504x368+286+72', JSON.stringify(r));
     /* The full-frame safe area (the geometry before the safe-area default):
      * still patched at 1088x480, with its safe area reported for the app. */
     var patchedBuf = onDisk();
@@ -365,7 +365,7 @@ async function main() {
     r = await status();
     ok('status: carplay\'s memory holds the plan: patched, res 1088x480', r.state === 'patched' && r.mode === 'udp' && r.res === '1088x480' && !r.reason && !r.pending &&
         !r.carplay, JSON.stringify(r));
-    ok('status: the plan\'s default safe area', r.safe === '504x368+286+72', JSON.stringify(r));
+    ok('status: the plan\'s default safe area (8x368 at 534,72) reported as none', r.safe === null && r.res === '1088x480', JSON.stringify(r));
 
     /* No main PID: an apply that needs a restart is an error, and carplay is
      * neither started nor restarted; its next start is armed. */

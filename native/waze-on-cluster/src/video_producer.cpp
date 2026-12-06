@@ -36,6 +36,9 @@ VideoProducer::VideoProducer(const VideoConfig &cfg)
     rtp_sink_ = [this](const uint8_t *d, size_t n, bool end_of_au) { on_nal(d, n, end_of_au); };
     rtp_.on_gap = [this](const RtpH264::Gap &g) { gaps_.gap(g, packet_->source, packet_->dropped); };
     decoder_.on_sps([this](const uint8_t *nal, size_t len) {
+        SpsInfo info;
+        if (parse_sps(nal, len, &info) && info.width && info.height)
+            sequence_.store((uint64_t)info.width << 32 | info.height);
         const std::string line = sps_log_.sps(nal, len, feed_source_, feed_now_ms_);
         if (!line.empty()) {
             sps_dirty_ = true;

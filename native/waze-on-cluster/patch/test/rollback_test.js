@@ -28,14 +28,16 @@
  *                  knows F's URL too
  *   H 0.10.4-0.10.12 G, writing F's URL again, and the ShowUI URL edit;
  *                  0.10.6 writes the safe area 476x306 at 306,72, every
- *                  other release and this version's plan 504x368 at 286,72
+ *                  other release 504x368 at 286,72, and this version's
+ *                  plan 8x368 at 534,72
  *   I 0.11.0-      as this version: the patch planned in memory, carplay
  *                  stock on disk; an earlier patch in the file put back
  * Groups A-D know four edits, E-G five, H, I and this version six. E and F
  * write and know the map URL (`maps:/car/instrumentcluster/map`) only, G
  * writes the URL with `?showETA=yes` and restores either, H writes the map
  * URL and the ShowUI URL, and H, I and this version restore either form of
- * the map URL. Only H, I and this version know the ShowUI URL edit. The app's
+ * the map URL. Only H, I and this version know the ShowUI URL edit; H and I
+ * ask for the URL with ETA there, this version for the map alone. The app's
  * patch on disk is the one the last of H (earlier_patcher.js) writes; I and
  * this version write none.
  *
@@ -131,6 +133,9 @@ function group(v) {
 var SITES_DECIDE = '0.14.3';
 /* The first release that reads a v 2 record (inmem.js readRecord). */
 var READS_V2 = '0.14.19';
+/* The first release whose plan lays this version's patch (PLAN_PATCH: its
+ * safe area and the ShowUI URL asking for the map alone). */
+var PLANS_MAP_ALONE = '0.15.0';
 /* The first release that reads a v 3 record (inmem.js readRecord), whose
  * preload library applies the plan's redirect (preload/wocpatch.c). */
 var READS_V3 = '0.14.20';
@@ -331,11 +336,22 @@ var APP_PATCH = snapshot();
 /* The patch 0.10.4-0.10.5 wrote, as run on the car (carplay 22.28.3). */
 var CAR_PATCH_SHA = 'a241b0e9af9ac1eada5c5ebcf9fab06669a155376b0a5c70cd85f3c1459a88b5';
 if (BIN) ok('that patch is byte for byte the one 0.10.4-0.10.5 wrote', require('crypto').createHash('sha256').update(APP_PATCH['']).digest('hex') === CAR_PATCH_SHA);
+/* This version's plan of the app's patch laid over stock: that patch with
+ * this version's safe area (8x368 at 534,72) and the ShowUI URL asking for
+ * the map alone (PATCH.md, Edits 4 and 6). */
+var PLAN_PATCH = (function () {
+    var b = Buffer.from(APP_PATCH['']);
+    Buffer.from('0000000008000000', 'hex').copy(b, LOC.res.safe1);
+    Buffer.from('7001000016024800', 'hex').copy(b, LOC.res.safe2);
+    Buffer.from(SHOW.strBytes, 'hex').copy(b, SHOW.str);
+    return b;
+})();
 clear(); fs.writeFileSync(TGT, STOCK, { mode: 0o755 });
 (function () {
     var mp = makePlan(), laid = null;
     try { laid = require(path.join(NEW, 'carplay_patch.js')).overlay(STOCK, fs.readFileSync(path.join(SD, 'inmem-carplay.plan'), 'utf8')); } catch (e) { laid = { err: e.message }; }
-    ok('this version\'s plan of the app\'s patch laid over stock is that patch, carplay untouched', mp === 'OK' && !laid.err && laid.buf.equals(APP_PATCH['']) && holds() === 'stock',
+    ok('this version\'s plan of the app\'s patch laid over stock is that patch with its safe area and the ShowUI URL the map alone, carplay untouched',
+        mp === 'OK' && !laid.err && laid.buf.equals(PLAN_PATCH) && holds() === 'stock',
         mp + ' ' + (laid.err || ''));
     clearInmem();
 })();
@@ -431,7 +447,7 @@ function inMemRelease(v, d) {
     live = plannedBy(d) === 'planned' && live; r = uninstall(d); var unH = r.code ? 'refused-' + holds() : holds(), unKind = inmemKind(d);
     var laid = null;
     try { laid = require(path.join(d, 'carplay_patch.js')).overlay(STOCK, relPlan); } catch (e) { laid = { err: e.message }; }
-    var isApp = !!laid && !laid.err && laid.buf.equals(APP_PATCH['']);
+    var isApp = !!laid && !laid.err && laid.buf.equals(v === NEXT || cmp(v, PLANS_MAP_ALONE) >= 0 ? PLAN_PATCH : APP_PATCH['']);
     ok(v + ' (I) after this version\'s deactivate: its activate plans the app\'s patch in memory over stock carplay; its file restore, revert and removal leave carplay stock and the plan in place',
         up === 'planned' && isApp && live && relKind !== 'null' && recH === 'stock' && recKind !== 'null' && /stock$/.test(rmH) && rmKind !== 'null' && /stock$/.test(unH) && unKind !== 'null',
         [up, laid && laid.err || isApp, live, relKind, rec, recH, recKind, rmH, rmKind, unH, unKind].join(' '));
@@ -513,7 +529,7 @@ REPS.forEach(function (p) { unit(function () {
  * every release from D on a crash loop ends stock. */
 (function () {
     function form(n) { return REF.forms.filter(function (f) { return f.name === n; })[0]; }
-    var call = Buffer.from(SHOW.callBytes, 'hex'), callStock = STOCK.slice(SHOW.call, SHOW.call + SHOW.callLen), str = Buffer.from(SHOW.strBytes, 'hex');
+    var call = Buffer.from(SHOW.callBytes, 'hex'), callStock = STOCK.slice(SHOW.call, SHOW.call + SHOW.callLen), str = Buffer.from(SHOW.strEtaBytes, 'hex');
     var CUT = [['current', null], [null, 'current'], ['eta', 'current'], ['current', 'eta'], ['eta', null], [null, 'eta']].map(function (c) {
         return ['map URL cut short (log string ' + (c[0] || 'stock') + ', lea ' + (c[1] || 'stock') + ')', function (b) {
             STOCK.copy(b, REF.slot, REF.slot, REF.slot + REF.len); STOCK.copy(b, REF.lea, REF.lea, REF.lea + 7);

@@ -146,6 +146,10 @@ fs.readFileSync(path.join(root, 'daemon', 'Cargo.lock'), 'utf8').split('[[packag
         assert(notices.indexOf('\n' + n + ' ' + v + '\n') >= 0, 'THIRD_PARTY_NOTICES names ' + n + ' ' + v + ': run daemon/tools/notices.js');
     });
 assert(/\nmusl libc /.test(notices) && /\nThe Rust Standard Library \d/.test(notices), 'musl and the Rust standard library noticed');
+/* The turn card's font is Roboto, under the Apache License 2.0: its text
+ * ships beside the binary that holds the glyphs. */
+assert(c.files.some(function (f) { return f.path === 'LICENSE-Apache-2.0.txt' && f.from === 'LICENSES/Apache-2.0.txt' && f.mode === '0644'; }) &&
+    /Apache License\s+Version 2\.0/.test(fs.readFileSync(path.join(root, 'LICENSES', 'Apache-2.0.txt'), 'utf8')), 'the Apache License 2.0 installed');
 assert(c.files.some(function (f) { return f.path === 'journal_keep.js'; }), 'journal_keep.js installed: what the units run in an earlier release\'s current/');
 console.log('ok   journal and logs units: in recmgr, ordered against none of the head unit\'s, started by a timer 10 s after boot or on demand, no core dumps, root only in node and the firewall unit');
 

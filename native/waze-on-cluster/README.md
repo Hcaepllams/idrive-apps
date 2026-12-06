@@ -143,6 +143,64 @@ take `fresh_ms`, only a map its host hides counts as not seen.
 the cluster is hidden (cluster-render README, "Guide hold"). The app's
 **Hide BMW's turn box** checkbox turns that off and on at once.
 
+**Turn card.** The next manoeuvre (an arrow, the distance and the road),
+the arrival time and the time left as an image layer over the cluster map
+(`src/turn_card.h`): at the top of the map, on two lines (the default);
+below the phone's position arrow and the street name it writes there,
+compact (all on one line); or none. It shows and hides with the map, on
+the map slot only (not while hosted, not on the HUD). The app's **Turn
+card** sets where, kept in `turn_card_state_file`. Where the carplay
+build allows it, CarPlay's patch asks the phone for the map alone, so the phone draws no turn card or arrival
+time of its own there, and centres its car arrow in a narrow safe area
+down the middle of the map, where every navigation app then puts it
+(PATCH.md, Edit 4 "Safe area" and Edit 6). The arrows follow BMW's own: a
+heavy white way to go, the roads not taken (a fork's other branch, the
+motorway left, a roundabout's ring) grey. The text is antialiased Roboto drawn ahead of time
+(`src/card_font.h`, `tools/card_font.py`; Apache License 2.0,
+`LICENSES/Apache-2.0.txt`), with Latin, Greek and Cyrillic letters; a line
+that does not fit ends in an ellipsis. `make build/host/turn_card_preview`
+writes every kind of card as one picture.
+
+What it shows is the BMW navigation's next manoeuvre as the cluster's route
+box has it, CarPlay's guidance included (`guidance = 1`): the tool reads
+GuidanceEventList (SOME/IP 0xFB1B, event 0x8002) as uid 5000, the way the
+HMI does, and only reads (`src/guidance_link.h`, `src/route_box.h`). Each
+of its events is a kind (a turn, a fork, a roundabout, the destination, an
+empty slot) and a direction: a turn's straight on, left, slight, sharp,
+right or U-turn, a fork's keep left or right, a roundabout's exit (its angle
+and number), the destination's side. Distances come in metres or
+kilometres. A kind not seen on a drive yet (a ferry, a motorway entry) gets
+a plain mark, with the distance and road still shown, and the log names its
+number once, never the road. The box empties now and then while the
+navigation guides (a route's start, a recalculation); the tool also reads
+whether it guides (Guidance 0xFB1A: guidanceState, event 0x8002, for BMW's
+own route, and guidingProvider, event 0x8015, for CarPlay's or Android
+Auto's), and while it does the card keeps an instruction with no distance
+(the way out) through those spells and one with a distance for 2.5 s
+(`src/guided_card.h`). The arrival time, `HH:MM` in bold, over the time
+left (`12 min`, `1 h 05`) in a segment of its own after a thin divider at
+the card's right end (on the compact card the time left only where the
+road still fits), is the destination's as the navigation has it
+(Guidance's finalDestinationInfo, event 0x8005, `src/arrival.h`). Nothing
+in it says whether its hour is the car's (CarPlay's is UTC until the phone
+sends its time zone), so the card checks each payload, as it comes, against
+the car's own clock (KombiIF's statusShowTimeDate) plus the time left, and
+keeps the outcome until the next one: within 2 min, it shows
+it; off by a time zone's whole quarter hours, it shows the car's clock plus
+the time left; otherwise, or while the car's clock is not known, no
+segment. The log has the event's length and the 26 bytes the card reads, in
+hex (not the destination's position after them), and each change of the
+check's outcome. The tool loads the unit's libvsomeip3 at run time, once
+the card is on, so it starts on head-unit software without vsomeip 3 too.
+Without a saved choice the card is at the top over CarPlay's map and off
+over Android Auto's, which draws a turn card of its own: the map is the
+phone's whose guidance the navigation shows (guidingProvider), or while
+none does, Android Auto's while its stream is 1280x720 and CarPlay's
+alternate screen is not connected. While the app sends a
+manoeuvre (its **Show an example**), the card shows the app's until the
+app sends `none`, or for 12 s at most (`src/card_choice.h`): the app's own
+end does not come while its page is in the background.
+
 **Where the map shows.** The app's **Show on** sets the cluster, the HUD,
 both or neither (**Off**), at once. On the HUD the frames are scaled on the
 head unit to the size shown (**Size**, 30 % to 85 % of the HUD's width, or
@@ -288,12 +346,12 @@ journal, patchd's CarPlay and DLT lines and the DLT capture's own log
 (`patchd-logs.json`), the status files, the patchers' state and the head
 unit's restart records.
 `kombi-net.txt` shows the head unit's link to the cluster (KOMBI), whose
-display service the map needs, as it was when the Logs page opened: a ping
-of the cluster, strongSwan's IPsec associations (`ipsec statusall`) and
-journal, the kernel's IPsec counters, the head unit's sockets to the
-cluster and vsomeipd's lines about services coming and going. Each command
-only reads and is stopped after 5 s; SPIs, long hex runs and hex dumps are
-left out. The cluster's fault codes are not read.
+display service the map needs, as it is when you press Save logs:
+strongSwan's IPsec associations (`ipsec statusall`) and journal, the
+kernel's IPsec counters, the head unit's sockets to the cluster, vsomeipd's
+lines about services coming and going, and a ping of the cluster. Each
+command only reads and is stopped after 5 s; SPIs, long hex runs and hex
+dumps are left out. The cluster's fault codes are not read.
 `incidents.txt` lists the tools' `INCIDENT` lines (each time the map was
 lost), the boots and the time of the export, oldest first. Every file is
 scrubbed before it goes in: VINs, MAC addresses, IP addresses outside the

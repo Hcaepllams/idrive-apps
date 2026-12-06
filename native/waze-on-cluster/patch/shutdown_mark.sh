@@ -43,11 +43,15 @@ for f in "$SIN/recmgr/restartInfo.xml" "$SIN/crashhandler/restartInfo.xml"; do
   [ "$t" -ge $((since - 1)) ] && [ "$t" -le $((now + 1)) ] && crash=" crash"
 done
 
+# systemctl's answer is read from RAM, so only the mark itself is written to
+# /var/opt.
+RUN=${WOC_RUN_DIR:-/run}
+
 # mark <unit> <file> [sigkill-is-stopped]
 mark() {
   # The unit has no timeout(1) on its path: systemctl runs in the background
   # and is killed after WAIT seconds.
-  out="$DIR/$2.show"
+  out="$RUN/woc-$2.$$.show"
   "$SYSTEMCTL" show "$1" -p ActiveState -p Result -p ExecMainCode -p ExecMainStatus -p ExecMainStartTimestampMonotonic > "$out" 2>/dev/null &
   pid=$!
   ( sleep "$WAIT"; kill "$pid" 2>/dev/null ) &

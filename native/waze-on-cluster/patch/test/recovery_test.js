@@ -255,7 +255,9 @@ async function bootUp(w, bootId, names) {
 
 /* shutdown_mark.sh as var-opt-ro.service runs it at an NSM shutdown of boot:
  * each service's state as systemctl shows it (running | failed | stopped |
- * null, unreadable), and, when crash, the restart recmgr asked for. */
+ * null, unreadable), and, when crash, the restart recmgr asked for.
+ * systemctl's answers go to RAM (WOC_RUN_DIR here), never the state folder
+ * on flash. */
 function nsmShutdown(w, boot, states, crash, up) {
     const started = '\\nExecMainStartTimestampMonotonic=1234567';
     const d = w.dir, show = { running: 'ActiveState=active\\nResult=success' + started, failed: 'ActiveState=failed\\nResult=core-dump\\nExecMainCode=3\\nExecMainStatus=11' + started,
@@ -265,13 +267,20 @@ function nsmShutdown(w, boot, states, crash, up) {
     fs.writeFileSync(path.join(d, 'uptime'), (up || 20) + '.00 50.00\n');
     fs.writeFileSync(path.join(d, 'stat'), 'cpu 1 2 3\nbtime ' + Math.floor(Date.now() / 1000 - (up || 20)) + '\n');
     const unit = (u, s) => u + ') ' + (s ? 'printf "' + show[s] + '\\n"' : 'exit 1') + ' ;;';
-    fs.writeFileSync(path.join(d, 'systemctl'), '#!/bin/sh\ncase "$2" in\n' + unit('carplay.service', states.carplay) + '\n' + unit('aapd.service', states.aapd) + '\nesac\n', { mode: 0o755 });
+    const run = path.join(d, 'run'), where = path.join(d, 'where');
+    fs.mkdirSync(run, { recursive: true });
+    try { fs.unlinkSync(where); } catch (e) {}
+    fs.writeFileSync(path.join(d, 'systemctl'), '#!/bin/sh\no=$(readlink /proc/$$/fd/1 2>/dev/null) && echo "$o" >> ' + where + '\ncase "$2" in\n' + unit('carplay.service', states.carplay) + '\n' + unit('aapd.service', states.aapd) + '\nesac\n', { mode: 0o755 });
     const info = path.join(d, 'sin', 'recmgr', 'restartInfo.xml');
     if (crash) fs.writeFileSync(info, '<restartInfo/>\n'); else try { fs.unlinkSync(info); } catch (e) {}
     const r = cp.spawnSync('sh', [MARK_SH], { env: Object.assign({}, process.env, { WOC_STATE_DIR: path.join(d, 'var'), WOC_BOOT_ID: path.join(d, 'boot_id'),
         WOC_SYSTEMCTL: path.join(d, 'systemctl'), WOC_MARK_WAIT: '2', WOC_SIN_DIR: path.join(d, 'sin'), WOC_UPTIME: path.join(d, 'uptime'),
-        WOC_PROC_STAT: path.join(d, 'stat') }), stdio: 'ignore' });
+        WOC_PROC_STAT: path.join(d, 'stat'), WOC_RUN_DIR: run }), stdio: 'ignore' });
     assert.strictEqual(r.status, 0);
+    if (fs.existsSync('/proc/self/fd/1')) {
+        const outs = fs.readFileSync(where, 'utf8').trim().split('\n');
+        assert(outs.length === 2 && outs.every((o) => o.indexOf(run + path.sep) === 0) && fs.readdirSync(run).length === 0, outs.join(' '));
+    }
     /* recmgr deletes its restart record when it starts at the next boot. */
     try { fs.unlinkSync(info); } catch (e) {}
     Object.keys(w.svc).forEach((n) => w.svc[n].down());
@@ -2470,7 +2479,7 @@ function runMark(show, opts) {
         if (i.ageS) { const t = Date.now() / 1000 - i.ageS; fs.utimesSync(f, t, t); }
     });
     const t0 = Date.now();
-    const r = cp.spawnSync('sh', [MARK_SH], { env: Object.assign({}, process.env, { WOC_STATE_DIR: state, WOC_BOOT_ID: path.join(dir, 'boot_id'),
+    const r = cp.spawnSync('sh', [MARK_SH], { env: Object.assign({}, process.env, { WOC_STATE_DIR: state, WOC_BOOT_ID: path.join(dir, 'boot_id'), WOC_RUN_DIR: dir,
         WOC_SYSTEMCTL: sc, WOC_MARK_WAIT: '1', WOC_SIN_DIR: sin, WOC_UPTIME: path.join(dir, 'uptime'), WOC_PROC_STAT: path.join(dir, 'stat') }), stdio: 'ignore' });
     const read = (f) => { try { return fs.readFileSync(path.join(state, f), 'utf8'); } catch (e) { return null; } };
     if (opts.ms) opts.ms.v = Date.now() - t0;

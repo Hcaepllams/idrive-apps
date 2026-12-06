@@ -50,6 +50,8 @@
 #include <deque>
 #include <string>
 
+#include "log.h"
+
 namespace crs {
 
 enum class Evidence { Removal, LinkStall, FlushFailure, WriteRefused, SlowFlush };
@@ -102,6 +104,11 @@ public:
     uint64_t generation() const { return gen_; }
 
 private:
+    /* Evidence of one kind but removals is logged at most once every
+     * kEvidenceLogMs: a flush that keeps failing would otherwise log every
+     * frame. */
+    static const int64_t kEvidenceLogMs = 10000;
+    cld::LogEvery logged_[5];
     struct Event {
         int64_t at;
         Evidence kind;

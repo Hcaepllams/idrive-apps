@@ -31,11 +31,15 @@
  *            shows, so the patch with `--panel high` rewrites the geometry to the
  *            displayed size (1088x480 px at 138x61 mm, view area the full
  *            frame) and the phone renders its cluster map at that size. The
- *            safe area, where the phone keeps its guidance UI, is the part of
- *            the frame the gauges and native readouts leave visible (504x368
- *            at 286,72). `--res WxH` picks another pixel size at the same
- *            physical size, `--safe` another safe area; `--res stock`, and
- *            `--panel mid`, keep the build's stock geometry.
+ *            safe area, where the phone keeps its guidance UI and centres its
+ *            car arrow, is a narrow strip down the middle of the map's
+ *            visible part (8x368 at 534,72), so every navigation app puts
+ *            its arrow in the middle; on a build without the ShowUI URL edit,
+ *            where the phone draws its full cluster page, the part of the
+ *            map the gauges leave visible (504x368 at 286,72). `--res WxH`
+ *            picks another pixel size at the same physical size, `--safe`
+ *            another safe area; `--res stock`, and `--panel mid`, keep the
+ *            build's stock geometry.
  *
  *   mapurl   the cluster display's initial URL. CarPlay hands the phone an
  *            empty initial URL for the cluster display, so the phone streams
@@ -51,15 +55,18 @@
  *            replaces and a revert restores.
  *   showui   the URL the ShowUI command sends the phone when CarPlay starts
  *            the cluster stream: `maps:/car/instrumentcluster` as built,
- *            `maps:/car/instrumentcluster?showETA=yes` patched, so Apple Maps
- *            and Google Maps draw their arrival-time card on the cluster map
- *            during a route. Two sites: the log text of that ShowUI call's
- *            result check, cut to `mCinemoCarPlay->ShowUI(` followed by the
- *            URL, and requestStream's 11 bytes reading the cluster display's
- *            URL for ShowUI, rewritten to load the URL. Applied in every
- *            mode on a build where it is found; a build where it is not, or
- *            one that adds carplay.conf's SHOW_UI_OPTIONS to the URL itself,
- *            gets the other edits without it.
+ *            `maps:/car/instrumentcluster/map` patched, the map alone, so
+ *            the phone draws no manoeuvre card or arrival time of its own on
+ *            the cluster map (the tool's turn card shows both). Two sites:
+ *            the log text of that ShowUI call's result check, cut to
+ *            `mCinemoCarPlay->ShowUI(` followed by the URL, and
+ *            requestStream's 11 bytes reading the cluster display's URL for
+ *            ShowUI, rewritten to load the URL. Applied in every mode on a
+ *            build where it is found; a build where it is not, or one that
+ *            adds carplay.conf's SHOW_UI_OPTIONS to the URL itself, gets the
+ *            other edits without it. Both sites holding the URL with
+ *            `?showETA=yes` that releases 0.10.4 to 0.14.31 patched with
+ *            read as `eta`, which the patch replaces and a revert restores.
  *
  *            The two sites of the map URL or the ShowUI URL edit holding
  *            different forms, or one written and not the other, read as
@@ -107,6 +114,7 @@ function latin1(s) { return Buffer.from(s, 'latin1').toString('hex'); }
 var MAP_URL = locator.MAP_URL;
 var ETA_URL = locator.MAP_URL_FORMS.filter(function (f) { return f.name === 'eta'; })[0].url;
 var SHOWUI_URL = locator.SHOWUI_URL;
+var SHOWUI_ETA_URL = locator.SHOWUI_ETA_URL;
 
 /* The shipped bytes of builds an earlier release of this tool patched in
  * the file, by GNU build-id, kept only to put such a patch back when its
@@ -146,12 +154,11 @@ var SHIPPED = {
  * pixel. Every geometry this tool writes has this physical size, which tells
  * it from a build's stock geometry. */
 var RES_DEFAULT = { w: 1088, h: 480, mmw: 138, mmh: 61 };
-/* The default safe area in the 1088x480 frame (PATCH.md "Safe area"): x
- * from BMW's own IC_MID safe area (which lies inside the map area), y from
- * below the native model badge. Other --res sizes scale it. The
- * safe area 0.10.6 wrote (476x306 at 306,72) reads as patched, and the patch
- * rewrites it. */
-var SAFE_DEFAULT = { x: 286, y: 72, w: 504, h: 368 };
+/* The default safe areas (safe_area.js): a safe area an earlier release
+ * wrote (504x368 at 286,72 on a build with the ShowUI URL edit; 476x306 at
+ * 306,72 by 0.10.6) reads as patched, and the patch writes the default in
+ * its place. */
+var safeArea = require('./safe_area.js');
 var EDITS = ['variant', 'sink', 'selfstart', 'res'];
 var URL_EDITS = ['mapurl', 'showui'];
 
@@ -227,21 +234,22 @@ function mapUrlState(m) {
 }
 function mapUrlOurs(s) { return s.state === 'patched' || s.state === 'eta'; }
 
-/* 'original' or 'patched' (SHOWUI_URL) when both sites read stock or both
- * patched; 'unknown' when they differ or one holds a mix of the two (a write
- * of ours cut short), which only the whole backup restores; 'absent' with
- * why when the locator does not find it (na: the build adds carplay.conf's
- * options itself): the edit is then left alone. sites: [offset, hex the
- * edit writes] of each. */
+/* 'original', 'patched' (SHOWUI_URL) or 'eta' (SHOWUI_ETA_URL) when both
+ * sites read stock or both hold that form; 'unknown' when they differ or one
+ * holds a mix of stock and patched bytes (a write of ours cut short), which
+ * only the whole backup restores; 'absent' with why when the locator does
+ * not find it (na: the build adds carplay.conf's options itself): the edit
+ * is then left alone. sites: [offset, hex the edit writes] of each. */
 function showUiState(m) {
     if (!m.ok) return { state: 'absent', reason: m.reason, na: !!m.na };
     var sites = [[m.str, m.strBytes], [m.call, m.callBytes]];
-    if (m.strIs !== m.callIs || m.strIs === 'mixed') return { state: 'unknown', reason: 'ShowUI URL: partly patched', sites: sites };
-    return { state: m.strIs === 'stock' ? 'original' : 'patched', sites: sites };
+    if ((m.strIs === 'eta' ? 'patched' : m.strIs) !== m.callIs || m.strIs === 'mixed') return { state: 'unknown', reason: 'ShowUI URL: partly patched', sites: sites };
+    return { state: m.strIs === 'stock' ? 'original' : m.strIs, sites: sites };
 }
+function showUiOurs(s) { return s.state === 'patched' || s.state === 'eta'; }
 
 /* The URL edits' states (`c` classified): ours when any holds our bytes. */
-function urlsOurs(c) { return mapUrlOurs(c.mapurl) || c.showui.state === 'patched'; }
+function urlsOurs(c) { return mapUrlOurs(c.mapurl) || showUiOurs(c.showui); }
 
 function selfstartState(buf, s) {
     if (!s.ok) return { state: 'unknown', reason: s.reason };
@@ -306,7 +314,7 @@ function notPristine(c) {
     var bad = unrecognised(c);
     if (bad.length) return brief(bad);
     var edited = EDITS.filter(function (e) { return c[e].state !== 'original'; }).concat(mapUrlOurs(c.mapurl) ? ['mapurl'] : [],
-        c.showui.state === 'patched' ? ['showui'] : []);
+        showUiOurs(c.showui) ? ['showui'] : []);
     return edited.length ? edited.join(', ') + ' edited' : null;
 }
 
@@ -359,7 +367,8 @@ function describe(name, s) {
         : 'PATCHED (the phone streams the cluster map from connect: ' + MAP_URL + ')';
     if (name === 'showui') return s.state === 'absent' ? 'NOT APPLIED (' + s.reason + ')'
         : s.state === 'original' ? 'ORIGINAL (ShowUI asks the phone for ' + locator.ALT_URL + ')'
-        : 'PATCHED (ShowUI asks the phone for ' + SHOWUI_URL + ', with the arrival-time card)';
+        : s.state === 'eta' ? 'PATCHED WITH ETA (ShowUI asks the phone for ' + SHOWUI_ETA_URL + '; the patch writes ' + SHOWUI_URL + ')'
+        : 'PATCHED (ShowUI asks the phone for ' + SHOWUI_URL + ', the map alone)';
     if (name === 'selfstart') return s.state === 'original' ? 'ORIGINAL (waits for NavController; stream never starts)' : 'SELF-START (CarPlay starts the cluster stream itself)';
     return s.state === 'original' ? 'ORIGINAL (IC_HIGH advertises ' + s.res.w + 'x' + s.res.h + ')' : 'PATCHED (IC_HIGH advertises ' + geomText(s.res) + ')';
 }
@@ -447,8 +456,9 @@ function sinkUrlFor(capture, sink) {
  * geometry (--res stock and the mid panel; the mid builder is never
  * rewritten). The high panel advertises this tool's display size: --res WxH,
  * or the default, at the map area's physical size, with the default safe
- * area scaled to that size, --safe WxH+X+Y, or --safe full (the whole frame). */
-function resFor(panel, res, safe) {
+ * area for that size (safe_area.js: mapAlone, the build's ShowUI URL edit
+ * written), --safe WxH+X+Y, or --safe full (the whole frame). */
+function resFor(panel, res, safe, mapAlone) {
     if (res !== undefined && panel !== 'high') die('--res rewrites the IC_HIGH geometry; it goes with --panel high');
     if (safe !== undefined && (panel !== 'high' || res === 'stock')) die('--safe sets the safe area of the advertised size; it goes with --panel high, not --res stock');
     if (panel !== 'high' || res === 'stock') return null;
@@ -460,20 +470,17 @@ function resFor(panel, res, safe) {
         if (w < 16 || w > 1920 || h < 16 || h > 1080 || (w % 2) !== 0 || (h % 2) !== 0)
             die('--res ' + res + ' out of range: width 16..1920, height 16..1080, both even (H.264)');
     }
-    /* The default safe area's edges, scaled from the default size. */
-    var d = SAFE_DEFAULT, dw = RES_DEFAULT.w, dh = RES_DEFAULT.h;
-    var x0 = Math.round(d.x * w / dw), x1 = Math.round((d.x + d.w) * w / dw);
-    var y0 = Math.round(d.y * h / dh), y1 = Math.round((d.y + d.h) * h / dh);
-    var g = { w: w, h: h, mmw: RES_DEFAULT.mmw, mmh: RES_DEFAULT.mmh, safew: x1 - x0, safeh: y1 - y0, safex: x0, safey: y0 };
+    var d = safeArea.defaultSafe(w, h, mapAlone);
+    var g = { w: w, h: h, mmw: RES_DEFAULT.mmw, mmh: RES_DEFAULT.mmh, safew: d.safew, safeh: d.safeh, safex: d.safex, safey: d.safey };
     if (safe === 'full') {
         g.safew = w; g.safeh = h; g.safex = 0; g.safey = 0;
     } else if (safe !== undefined) {
         var sm = /^([0-9]+)x([0-9]+)\+([0-9]+)\+([0-9]+)$/.exec(safe || '');
-        if (!sm) die('--safe needs WxH+X+Y (e.g. 504x368+286+72) or "full"');
+        if (!sm) die('--safe needs WxH+X+Y (e.g. 8x368+534+72) or "full"');
         g.safew = parseInt(sm[1], 10); g.safeh = parseInt(sm[2], 10);
         g.safex = parseInt(sm[3], 10); g.safey = parseInt(sm[4], 10);
-        if (g.safew < 16 || g.safeh < 16 || g.safex + g.safew > w || g.safey + g.safeh > h)
-            die('--safe ' + safe + ' out of range: at least 16x16, inside the ' + w + 'x' + h + ' frame');
+        if (g.safew < 8 || g.safeh < 16 || g.safex + g.safew > w || g.safey + g.safeh > h)
+            die('--safe ' + safe + ' out of range: at least 8x16, inside the ' + w + 'x' + h + ' frame');
     }
     return g;
 }
@@ -537,9 +544,9 @@ function urlsLeft(cur, bc) {
     if (m && m.ok) out = [[m.slot, 'slotBytes'], [m.lea, 'leaBytes']].filter(function (s) {
         return m.forms.some(function (f) { return cur.toString('hex', s[0], s[0] + f[s[1]].length / 2) === f[s[1]]; });
     }).map(function (s) { return [s[0], m[s[1]].length / 2]; });
-    if (u && u.ok) out = out.concat([[u.str, u.strBytes], [u.call, u.callBytes]].filter(function (s) {
-        return cur.toString('hex', s[0], s[0] + s[1].length / 2) === s[1];
-    }).map(function (s) { return [s[0], s[1].length / 2]; }));
+    if (u && u.ok) out = out.concat([[u.str, [u.strBytes, u.strEtaBytes]], [u.call, [u.callBytes]]].filter(function (s) {
+        return s[1].some(function (b) { return cur.toString('hex', s[0], s[0] + b.length / 2) === b; });
+    }).map(function (s) { return [s[0], s[1][0].length / 2]; }));
     return out;
 }
 
@@ -709,7 +716,7 @@ function cmdVerify(target) {
         ', self-start ' + (c.selfstart.state === 'patched' ? 'on' : 'off') +
         ', res ' + (c.res.state === 'patched' ? c.res.res.w + 'x' + c.res.res.h : 'stock') +
         ', map URL ' + (c.mapurl.state === 'patched' ? 'on' : c.mapurl.state === 'eta' ? 'on with ETA' : c.mapurl.state === 'original' ? 'off' : 'n/a') +
-        ', ShowUI URL ' + (c.showui.state === 'patched' ? 'with ETA' : c.showui.state === 'original' ? 'stock' : 'n/a') + '\n');
+        ', ShowUI URL ' + (c.showui.state === 'patched' ? 'map' : c.showui.state === 'eta' ? 'with ETA' : c.showui.state === 'original' ? 'stock' : 'n/a') + '\n');
 }
 
 function fsyncFile(path) {
@@ -845,13 +852,14 @@ function cmdPlan(target, panel, capture, sink, res, safe, kombiDir, outFile) {
     if (panel !== 'high' && panel !== 'mid') die('--panel must be high or mid');
     var cd = coding.readSettled(kombiDir), codingBad = codingRefusal(cd);
     if (codingBad) die('refusing: ' + codingBad);
-    var wantRes = resFor(panel, res, safe);
     var sinkUrl = sinkUrlFor(capture, sink);
     if (sinkUrl !== undefined && Buffer.byteLength(sinkUrl, 'latin1') > locator.SINK_STOCK.length) die('sink URL too long');
     var buf = readTarget(target), c = classify(buf), bad = unrecognised(c);
     if (bad.length) die('refusing: ' + bad.join('; '));
     var why = notPristine(c);
     if (why) die('in memory needs the pristine build on disk: ' + why);
+    /* the default safe area for what the plan asks the phone for */
+    var wantRes = resFor(panel, res, safe, c.showui.state !== 'absent');
     var e = edited(buf, c, buf, panel, sinkUrl, wantRes);
     if (e.wrong) die('refusing: the edited image does not verify (' + e.wrong + ')');
     var p = planText(buf, e.out, c);

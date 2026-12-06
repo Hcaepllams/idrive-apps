@@ -237,9 +237,9 @@ within one budget (`src/governor.h`, `kit/upload_pacer.h`):
   logs none of these rose reliably before a removal, so none steers the
   cap.
 - Within the cap the top layers write first. A video frame whose exact
-  write the budget cannot cover goes as packed 4x4 blocks (with
-  `pan_blocks`), the exact picture follows when the budget allows, and only
-  the newest frame waits.
+  write the budget cannot cover (on the HUD: while the cluster's writes
+  wait, below) goes as packed 4x4 blocks (with `pan_blocks`), the exact
+  picture follows when the budget allows, and only the newest frame waits.
 - **Always packed.** A video layer sent with `always_packed` 1 (optional,
   PROTOCOL.md; only to a service whose hello has `always_packed` 1) writes
   every update as packed 4x4 blocks, never the exact atlas, for about a
@@ -267,7 +267,10 @@ within one budget (`src/governor.h`, `kit/upload_pacer.h`):
 - **The HUD's share.** While `hud` has a layer, its layers and assets write
   from up to half of the budget, only as much as they spend; what the HUD
   leaves goes to the cluster. With the cluster idle the HUD gets the whole
-  cap. Together they never exceed it.
+  cap. Together they never exceed it. A new HUD video frame (with
+  `pan_blocks`) goes as packed blocks while the cluster's side of the budget
+  is in debt, and exact otherwise, so a moving map on both keeps the HUD at
+  its rate and leaves the cluster most of the cap.
 - Video tiles wholly covered by opaque layers drawn above them are not
   written while they stay hidden (`src/occlusion.h`). Opaque means a video,
   or an image where its pixels have alpha 255, drawn unturned, unanimated

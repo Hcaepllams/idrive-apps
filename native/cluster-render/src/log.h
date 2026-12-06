@@ -38,7 +38,15 @@ void log_lines_since(uint64_t *seq, std::vector<std::string> *out);
  * written. A line the file system refuses because it is read-only or full
  * is dropped without a word, and the next line tries again. Any other
  * failure is one warning to stderr and file logging stops; nothing else
- * changes. An empty path, or a second call, ends the previous file. */
+ * changes. An empty path, or a second call, ends the previous file.
+ *
+ * The file is on flash on the unit: it takes at most kLogFileBytesPerS
+ * bytes a second, with kLogFileBurst bytes in reserve. Lines past that go
+ * to stderr only (as do lines past a full queue), and once kLogFileResume
+ * bytes of budget have come back one line says how many were left out. */
+static const size_t kLogFileBytesPerS = 512;
+static const size_t kLogFileBurst = 64 * 1024;
+static const size_t kLogFileResume = 4 * 1024;
 bool log_to_file(const std::string &path, size_t max_bytes, const char *name, const char *version);
 
 /* Waits until every line queued for the log file has been written. */
@@ -52,10 +60,31 @@ struct LogFileCalls {
     int (*rename_file)(const char *from, const char *to);
 };
 extern LogFileCalls log_file_calls;
+/* The clock the log file's byte budget runs on (monotonic ms); host tests
+ * swap it. */
+extern int64_t (*log_file_clock)();
 
 /* log_file_kb in bytes: 16 to 16384 KB, otherwise (with a warning) 512 KB,
  * so a log setting never stops a service. */
 size_t log_file_cap(long kb);
+
+/* A line that can repeat every frame, logged at most once every gap_ms:
+ * due() says whether it goes now, and *skipped how many did not since. */
+struct LogEvery {
+    int64_t last_ms = -1;
+    uint64_t skipped = 0;
+    bool due(int64_t now_ms, int64_t gap_ms, uint64_t *skipped_since)
+    {
+        if (last_ms >= 0 && now_ms - last_ms < gap_ms) {
+            skipped++;
+            return false;
+        }
+        last_ms = now_ms;
+        *skipped_since = skipped;
+        skipped = 0;
+        return true;
+    }
+};
 
 /* "YYYY-MM-DD HH:MM:SS.mmm", UTC, for milliseconds since the epoch. */
 std::string utc_time(int64_t unix_ms);

@@ -767,13 +767,21 @@ size_t VideoLayer::write_packed(const std::vector<PixelRect> &rects, bool whole,
     return bytes;
 }
 
+/* Whether a new frame whose exact write costs raw goes packed: from a share
+ * (the HUD's) while the budget's other side is in debt, so the two do not
+ * starve each other and a share writing alone goes exact into debt; from
+ * the budget itself when raw is more than it allows at that moment. */
+static bool pack_now(const crk::UploadPacer &pacer, size_t raw)
+{
+    return pacer.share() ? pacer.contended() : pacer.allowance() < (int64_t)raw;
+}
+
 /* The plan's rectangles go into the one buffer in place; the compositor's
  * one flush then shows them, so the cluster never shows a frame half
  * written. setData's bytes travel raw in the flush: what the budget
- * charges. A new frame whose exact write costs more than the packed one and
- * more than the budget allows at that moment goes packed instead, except
- * the layer's first frame in a scene: that goes whole and exact, its bytes
- * charged as debt. */
+ * charges. A new frame whose exact write costs more than the packed one goes
+ * packed instead when pack_now() says so, except the layer's first frame in
+ * a scene: that goes whole and exact, its bytes charged as debt. */
 Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
 {
     /* A repeat of the picture last staged: its plan would find what that
@@ -805,7 +813,7 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
         }
     }
     if (fresh && !first_ && p_.pan_blocks && !p_.always_packed && buffer_stale_ && !hidden &&
-        front_.size() > blk_bytes && pacer_.allowance() < (int64_t)front_.size()) {
+        front_.size() > blk_bytes && pack_now(pacer_, front_.size())) {
         planner_.reset();
         return stage_blocks(now_ms, fresh);
     }
@@ -829,7 +837,7 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
     const bool whole = p.whole || buffer_stale_;
     const size_t raw = whole ? front_.size() : p.bytes;
     if (fresh && !first_ && p_.pan_blocks && !p_.always_packed && raw > blk_bytes &&
-        pacer_.allowance() < (int64_t)raw) {
+        pack_now(pacer_, raw)) {
         planner_.reset();   /* the atlas is not written: no tile of it is left quiet */
         /* Nor are the held ones written: they stay held, with the hidden
          * tiles this plan found changed. */

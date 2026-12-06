@@ -1039,6 +1039,7 @@ private:
     uint32_t next_id_ = 1;
     uint64_t seq_ = 0;
     uint64_t host_serial_ = 0;
+    std::map<std::pair<std::string, Evidence>, cld::LogEvery> share_logged_;   /* evidence() for a share, by target and kind */
     uint64_t status_gen_ = 1;
     bool arrangement_dirty_ = true;
     /* Shader pacing (set_shader_pace_ms): by effect, its shaders' hash. */

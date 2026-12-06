@@ -173,6 +173,14 @@ public:
     bool picture_pending() const { return paced_.load(); }
     /* When the last frame of the decode size was decoded; -1 for none. */
     int64_t last_frame_ms() const { return last_frame_ms_.load(); }
+    /* The picture size of the last sequence's SPS; false before the first. */
+    bool sequence(uint32_t *w, uint32_t *h) const
+    {
+        const uint64_t s = sequence_.load();
+        *w = (uint32_t)(s >> 32);
+        *h = (uint32_t)s;
+        return s != 0;
+    }
     /* The last minute's pictures of the decode size, how many of them
      * changed and whether the last was blank (FrameTally), once a minute
      * while pictures come, with the stream's losses and corrupted frames,
@@ -349,6 +357,7 @@ private:
     std::atomic<uint64_t> paced_total_{0};
     uint64_t paced_seen_ = 0;            /* paced_total_ at the last take_paced (main thread) */
     std::atomic<int64_t> last_frame_ms_{-1};
+    std::atomic<uint64_t> sequence_{0};   /* width << 32 | height (sequence()) */
     KeyframeWait keyframe_wait_;            /* main thread */
     std::string udp_status_, avb_status_, fifo_status_;   /* each source's state, for the probe report */
 

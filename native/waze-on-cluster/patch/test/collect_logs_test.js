@@ -30,8 +30,8 @@ var KERNEL = path.join(dir, 'journal-kernel'), DMESG = path.join(dir, 'dmesg-out
 fs.writeFileSync(path.join(bin, 'journalctl'), '#!/bin/sh\ncase " $* " in *" -k "*) cat ' + KERNEL + ' 2>/dev/null ;; esac\nexit 0\n', { mode: 0o755 });
 fs.writeFileSync(path.join(bin, 'dmesg'), '#!/bin/sh\ncat ' + DMESG + ' 2>/dev/null\n', { mode: 0o755 });
 
-/* the snapshot's network tools (kombi-net.txt) answer at once, never reaching
- * the host's network; the kombi-net case below sets its own */
+/* the network tools (kombi-net.txt) answer at once, never reaching the host's
+ * network; the kombi-net case below sets its own */
 var ENV = Object.assign({}, process.env, { PATH: bin + ':' + process.env.PATH, WOC_PROC_NET_DEV: DEV, WOC_WIFI_FILE: BAND,
     WOC_PATCH_LOGS_SOCK: path.join(dir, 'none.sock'), WOC_PING: 'true', WOC_STROKE: 'true', WOC_NETSTAT: 'true', WOC_JOURNALCTL: 'true' });
 
@@ -292,7 +292,7 @@ cp.execFileSync('rm', ['-rf', path.join(U, 'var/opt/public/sin/recmgr'), path.jo
 var snap3 = path.join(dir, 'snap3');
 fs.mkdirSync(snap3);
 cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'snapshot', snap3], { env: XENV });
-assert.deepStrictEqual(fs.readdirSync(snap3).sort(), ['aapd-crashes.txt', 'coding.txt', 'core-dumps.txt', 'kombi-net.txt', 'restartInfo-crashhandler.xml']);
+assert.deepStrictEqual(fs.readdirSync(snap3).sort(), ['aapd-crashes.txt', 'coding.txt', 'core-dumps.txt', 'restartInfo-crashhandler.xml']);
 assert(fs.readFileSync(path.join(snap3, 'core-dumps.txt'), 'utf8').indexOf('kerneldump') < 0);
 console.log('ok   a hung sqlite3 is killed at 2 s; what is absent is left out');
 
@@ -453,10 +453,12 @@ var lx = require(path.join(CUR, 'logs_extra.js'));
     assert(f['left-out.txt'] === undefined, 'nothing left out: ' + f['left-out.txt']);
     console.log('ok   the export: patchd\'s diagnostics, incidents.txt, every file scrubbed (' + r.ms + ' ms)');
 
-    /* patchd that never answers: the export goes on after PATCHD_MS; no patchd at all: said so */
+    /* patchd that never answers: the export goes on after PATCHD_MS (and
+     * kombi-net.txt after KOMBI_MS); no patchd at all: said so */
     srv = serve('hang');
-    try { r = run(); } finally { srv.kill(); }
-    assert(/did not answer in 3000 ms/.test(r.files['patchd-logs.json']) && r.ms < 3000 + 8000, r.ms + ' ms');
+    try { r = run({ WOC_KOMBI_MS: '1000' }); } finally { srv.kill(); }
+    assert(/did not answer in 3000 ms/.test(r.files['patchd-logs.json']) && r.ms < 3000 + 1000 + 8000, r.ms + ' ms');
+    assert(/^\(patchd did not answer in 1000 ms\)/.test(r.files['kombi-net.txt']), r.files['kombi-net.txt']);
     try { fs.unlinkSync(sock); } catch (e) { /* none */ }
     r = run();
     assert(/"error":"patchd: (ENOENT|ECONNREFUSED)"/.test(r.files['patchd-logs.json']), r.files['patchd-logs.json']);
@@ -478,12 +480,19 @@ var lx = require(path.join(CUR, 'logs_extra.js'));
     console.log('ok   a scrub out of time or missing: the archive holds only what was scrubbed, and says what is left out');
 })();
 
-/* kombi-net.txt in the root snapshot: the ping, strongSwan's associations
- * and journal, the kernel's IPsec counters, the sockets to the cluster and
- * vsomeipd's lines, from stand-ins that record their arguments; SPIs, long
- * hex and hex dumps left out; a tool that hangs killed after its time; a
- * missing tool said in every section; a long vsomeipd journal read. */
+/* kombi-net.txt (logs_extra.js kombiNet), collected when Save logs runs: the
+ * ping, strongSwan's associations and journal, the kernel's IPsec counters,
+ * the sockets to the cluster and vsomeipd's lines, from stand-ins that record
+ * their arguments; SPIs, long hex and hex dumps left out; a tool that hangs
+ * killed after its time; a missing tool said in every section; a long
+ * vsomeipd journal read; not part of the snapshot taken when the Logs page
+ * opens. Save logs not run by root asks patchd for it and writes patchd's
+ * answer, scrubbed, into its folder; no patchd: said so. */
 (function () {
+    function kombi(env) {
+        return cp.execFileSync(process.execPath, ['-e', 'require(process.argv[1]).kombiNet(function (t) { process.stdout.write(t); })',
+            path.join(CUR, 'logs_extra.js')], { env: env, encoding: 'utf8' });
+    }
     var nb = path.join(dir, 'bin-net'), args = path.join(dir, 'net-args');
     fs.mkdirSync(nb);
     function tool(name, body) {
@@ -508,7 +517,8 @@ var lx = require(path.join(CUR, 'logs_extra.js'));
     var nd = path.join(dir, 'net-snap');
     fs.mkdirSync(nd);
     cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'snapshot', nd], { env: Object.assign({}, XENV, NET) });
-    var k = fs.readFileSync(path.join(nd, 'kombi-net.txt'), 'utf8');
+    assert(!fs.existsSync(path.join(nd, 'kombi-net.txt')) && !fs.existsSync(args), 'the snapshot ran the network tools');
+    var k = kombi(Object.assign({}, XENV, NET));
     var called = fs.readFileSync(args, 'utf8').split('\n').filter(Boolean);
     assert.deepStrictEqual(called, ['stroke statusall',
         'journalctl -b -q -o short-precise --no-pager -n 60 -u strongswan -u ipseccontroller', 'netstat -tun',
@@ -524,18 +534,12 @@ var lx = require(path.join(CUR, 'logs_extra.js'));
     });
     /* a tool that hangs: killed after WOC_NET_MS, the rest still read */
     fs.writeFileSync(NET.WOC_PING, '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
-    var hd = path.join(dir, 'net-snap-hang');
-    fs.mkdirSync(hd);
     var t0 = Date.now();
-    cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'snapshot', hd], { env: Object.assign({}, XENV, NET, { WOC_NET_MS: '300' }) });
-    var kh = fs.readFileSync(path.join(hd, 'kombi-net.txt'), 'utf8');
+    var kh = kombi(Object.assign({}, XENV, NET, { WOC_NET_MS: '300' }));
     assert(/\(killed after 300 ms\)/.test(kh) && /AH SPIs: <spi>/.test(kh) && Date.now() - t0 < 10000, kh);
     /* no such tools: said so */
-    var nd2 = path.join(dir, 'net-snap-none');
-    fs.mkdirSync(nd2);
-    cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'snapshot', nd2], { env: Object.assign({}, XENV,
-        { WOC_PING: '/nonexistent/ping', WOC_STROKE: '/nonexistent/stroke', WOC_NETSTAT: '/nonexistent/netstat', WOC_JOURNALCTL: '/nonexistent/journalctl' }) });
-    var kn = fs.readFileSync(path.join(nd2, 'kombi-net.txt'), 'utf8');
+    var kn = kombi(Object.assign({}, XENV,
+        { WOC_PING: '/nonexistent/ping', WOC_STROKE: '/nonexistent/stroke', WOC_NETSTAT: '/nonexistent/netstat', WOC_JOURNALCTL: '/nonexistent/journalctl' }));
     ['ping', 'stroke', 'netstat', 'journalctl'].forEach(function (x) {
         assert(kn.indexOf('(/nonexistent/' + x + ': ENOENT)') >= 0, x + ': ' + kn);
     });
@@ -544,13 +548,40 @@ var lx = require(path.join(CUR, 'logs_extra.js'));
     fs.writeFileSync(NET.WOC_JOURNALCTL, '#!/bin/sh\ncase " $* " in *" -u vsomeipd "*) i=0; pad=$(printf "%0200d" 0); ' +
         'while [ $i -lt 3000 ]; do echo "Dec 03 vsomeipd[159]: line $i $pad"; i=$((i+1)); done; ' +
         'echo "Dec 03 vsomeipd[159]: OFFER(1234): [b05f.0001:1.0]";; esac\n', { mode: 0o755 });
-    var bd = path.join(dir, 'net-snap-big');
-    fs.mkdirSync(bd);
-    cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'snapshot', bd], { env: Object.assign({}, XENV, NET) });
-    var kb = fs.readFileSync(path.join(bd, 'kombi-net.txt'), 'utf8');
+    var kb = kombi(Object.assign({}, XENV, NET));
     assert(/OFFER\(1234\): \[b05f\.0001:1\.0\]/.test(kb) && kb.indexOf('ENOBUFS') < 0, kb.slice(-600));
+    /* abort() while netstat (after a step done at once) runs: netstat killed,
+     * the callback told null */
+    var held = path.join(dir, 'held-netstat');
+    fs.writeFileSync(held, '#!/bin/sh\necho $$ > ' + held + '.pid\nexec sleep 30\n', { mode: 0o755 });
+    var ab = cp.execFileSync(process.execPath, ['-e', 'var a = require(process.argv[1]).kombiNet(function (t) { process.stdout.write(String(t)); });' +
+        ' var f = process.argv[2] + ".pid", fs = require("fs"), t = setInterval(function () { if (fs.existsSync(f) && fs.readFileSync(f, "utf8").trim()) {' +
+        ' clearInterval(t); a(); setTimeout(function () { var pid = Number(fs.readFileSync(f, "utf8")), on = true;' +
+        ' try { process.kill(pid, 0); } catch (e) { on = false; } process.stdout.write(on ? " running" : " gone"); process.exit(0); }, 300); } }, 20);',
+        path.join(CUR, 'logs_extra.js'), held], { env: Object.assign({}, XENV, NET, { WOC_NETSTAT: held }), encoding: 'utf8', timeout: 10000 });
+    assert.strictEqual(ab, 'null gone', 'abort while netstat runs: ' + ab);
+    /* Save logs not run by root: patchd's answer into the folder, scrubbed;
+     * no patchd: said so */
+    var fake = path.join(dir, 'fake-patchd.sock'), served = path.join(dir, 'fake-patchd.js');
+    fs.writeFileSync(served, 'var net = require("net"); var s = net.createServer(function (c) { c.on("data", function (d) {' +
+        ' if (JSON.parse(String(d)).cmd === "kombi-net") { c.end(JSON.stringify({ ev: "kombi-net", text: "-- ping\\nVIN WBA5U91060FJ48225 seen\\n" }) + "\\n"); } }); });' +
+        ' s.listen(process.argv[2], function () { process.stdout.write("up\\n"); }); setTimeout(function () { s.close(); }, 20000).unref();');
+    var srv = cp.spawn(process.execPath, [served, fake], { stdio: ['ignore', 'pipe', 'inherit'] });
+    var waited = Date.now();
+    while (!fs.existsSync(fake) && Date.now() - waited < 5000) cp.execFileSync('sleep', ['0.05']);
+    var fd = path.join(dir, 'net-from-patchd');
+    fs.mkdirSync(fd);
+    cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'kombi-net', fd], { env: Object.assign({}, XENV, { WOC_PATCH_LOGS_SOCK: fake }) });
+    srv.kill();
+    var kf = fs.readFileSync(path.join(fd, 'kombi-net.txt'), 'utf8');
+    assert(/^-- ping\n/.test(kf) && kf.indexOf('WBA5U91060FJ48225') < 0 && /<VIN>/.test(kf), kf);
+    var fd2 = path.join(dir, 'net-no-patchd');
+    fs.mkdirSync(fd2);
+    cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'kombi-net', fd2], { env: Object.assign({}, XENV, { WOC_PATCH_LOGS_SOCK: path.join(dir, 'none.sock') }) });
+    assert(/^\(patchd: (ENOENT|ECONNREFUSED)\)/.test(fs.readFileSync(path.join(fd2, 'kombi-net.txt'), 'utf8')));
     console.log('ok   kombi-net.txt: ping, IPsec associations and journal, IPsec counters, sockets to the cluster, vsomeipd\'s lines; ' +
-        'fixed arguments, SPIs, keys and hex dumps left out, a hanging tool killed, a missing one said, a long journal read');
+        'fixed arguments, SPIs, keys and hex dumps left out, a hanging tool killed, a missing one said, a long journal read; ' +
+        'not in the snapshot; from patchd at Save, scrubbed; no patchd said; a stopped collection kills its command');
 })();
 
 try { fs.rmSync ? fs.rmSync(dir, { recursive: true, force: true }) : null; } catch (e) { /* left in tmp */ }

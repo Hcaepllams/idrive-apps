@@ -8,7 +8,8 @@
  * rotation included; a file system that is read-only (open, rename) or full
  * (write, a short write) drops the line without a word and the next line
  * writes again; a path that cannot be opened is one warning and logging goes
- * on without the file. */
+ * on without the file; a flood past the byte budget stays out of the file,
+ * and one line says how many were left out once the budget refills. */
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -292,6 +293,49 @@ int main()
            open_fds() == fds && !fd_on(burst_path));
     cld::log_to_file("", 0, "", "");
     unlink(burst_path.c_str());
+
+    /* The byte budget: a flood fills the reserve, the rest stays out of the
+     * file; once the budget refills, one line says how many were left out. */
+    static int64_t fake_ms = 1000000;
+    cld::log_file_clock = [] { return fake_ms; };
+    const std::string flood_path = std::string(dir) + "/flood.log";
+    ok("flood log opens", cld::log_to_file(flood_path, 4 * 1024 * 1024, "log_test", "1.0"));
+    const std::string kb(1000, 'x');
+    for (int i = 0; i < 200; i++)
+        log_info("flood %d %s", i, kb.c_str());
+    cld::log_flush_file();
+    const long filled = file_size(flood_path);
+    l = read_lines(flood_path);
+    ok(("a flood: the file takes the reserve, no more (" + std::to_string(filled) + " bytes)").c_str(),
+       filled > (long)cld::kLogFileBurst - 1100 && filled <= (long)cld::kLogFileBurst + 200 && l.size() < 70);
+    fake_ms += 10000;   /* 5120 bytes of budget: past the resume reserve */
+    log_info("after the flood");
+    cld::log_flush_file();
+    l = read_lines(flood_path);
+    ok("  once it refills: a line saying how many were left out, then the line",
+       l.size() >= 2 && stamped(l[l.size() - 2], 'W') &&
+           l[l.size() - 2].find(" lines (") != std::string::npos &&
+           l[l.size() - 2].find("left out of this file") != std::string::npos && l.back().substr(26) == "after the flood");
+    fake_ms += 1000;
+    log_info("next");
+    cld::log_flush_file();
+    l = read_lines(flood_path);
+    ok("  and no such line again while nothing is left out", l.back().substr(26) == "next" &&
+                                                                 l[l.size() - 2].substr(26) == "after the flood");
+    cld::log_flush_file();
+    const long before_steady = file_size(flood_path);
+    for (int s = 0; s < 120; s++) {   /* a steady flood: 10 lines of 1 KB a second for 2 minutes */
+        for (int i = 0; i < 10; i++)
+            log_info("steady %d %s", i, kb.c_str());
+        fake_ms += 1000;
+    }
+    cld::log_flush_file();
+    const long steady = file_size(flood_path) - before_steady;
+    ok(("  a steady flood: within the budget, notes included (" + std::to_string(steady) + " bytes in 120 s)").c_str(),
+       steady > 0 && steady <= (long)(120 * cld::kLogFileBytesPerS + cld::kLogFileBurst));
+    cld::log_file_clock = cld::now_ms;
+    cld::log_to_file("", 0, "", "");
+    unlink(flood_path.c_str());
 
     unlink(path.c_str());
     unlink(old.c_str());

@@ -41,10 +41,26 @@ int main()
     ok("selections written in layout order", read_all(path) == "4 43204002\n5 43204001\n");
     WidgetMemory read_back(path);
     ok("both layouts read back", read_back.selection(4) == 43204002 && read_back.selection(5) == 43204001);
+    const WidgetFileCalls real = widget_file_calls;
+    static int writes = 0;
+    widget_file_calls.make_temp = [](char *path) {
+        ++writes;
+        return ::mkstemps(path, 4);
+    };
+    widget_file_calls.unlink_file = [](const char *path) {
+        ++writes;
+        return ::unlink(path);
+    };
+    read_back.remember(4, 43204002);
+    read_back.forget(6);
+    ok("the same selection and a missing layout do not touch the file", writes == 0);
     read_back.forget(4);
     ok("forgetting one layout keeps the other", read_all(path) == "5 43204001\n");
     read_back.forget(5);
     ok("forgetting the final layout unlinks the file", access(path.c_str(), F_OK) == -1 && errno == ENOENT);
+    read_back.forget(5);
+    ok("only the two saved changes touch the file", writes == 2);
+    widget_file_calls = real;
 
     std::ofstream(path) << "\nunknown key\n4 43204002\n4 corrupt\n5 43204001\n5 99 junk\n"
                           "4294967296 50\n7 18446744073709551616\n8 -1\n-1 43204001\n0 43204005\n"
@@ -59,7 +75,6 @@ int main()
     std::vector<std::string> logs;
     cld::log_lines_since(&log_seq, &logs);
     logs.clear();
-    const WidgetFileCalls real = widget_file_calls;
     const std::string before = read_all(path);
     widget_file_calls.make_temp = [](char *) {
         errno = EROFS;

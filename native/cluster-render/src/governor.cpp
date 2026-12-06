@@ -61,15 +61,21 @@ void Governor::note_removal(uint64_t level)
 void Governor::evidence(Evidence e, int64_t now_ms, const std::string &detail)
 {
     /* Only what happens while writes go says the link falls behind them. */
+    uint64_t skipped = 0;
+    /* each removal logged: two targets may lose their scenes at once */
+    const bool say = e == Evidence::Removal || logged_[(int)e].due(now_ms, kEvidenceLogMs, &skipped);
+    const std::string more = skipped ? ", " + std::to_string(skipped) + " more not logged" : "";
     if (last_active_ms_ < 0 || now_ms - last_active_ms_ > kActiveMs) {
-        log_info("upload: %s%s%s (no upload going: not counted)", evidence_name(e), detail.empty() ? "" : ": ",
-                 detail.c_str());
+        if (say)
+            log_info("upload: %s%s%s (no upload going: not counted%s)", evidence_name(e), detail.empty() ? "" : ": ",
+                     detail.c_str(), more.c_str());
         return;
     }
     events_.push_back(Event{now_ms, e, detail});
     healthy_ms_ = 0;
-    log_info("upload: %s%s%s (window %d of %d points)", evidence_name(e), detail.empty() ? "" : ": ", detail.c_str(),
-             score(now_ms), kThreshold);
+    if (say)
+        log_info("upload: %s%s%s (window %d of %d points%s)", evidence_name(e), detail.empty() ? "" : ": ",
+                 detail.c_str(), score(now_ms), kThreshold, more.c_str());
 }
 
 void Governor::activity(int64_t now_ms)

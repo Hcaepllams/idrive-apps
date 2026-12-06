@@ -26,11 +26,12 @@
 # the patch records, the aapd boot recovery's state, the restart records the
 # boot step kept, the deploy tool's versions and state, and the cluster the
 # car is coded with, BMW's restart records, recmgr's crash table and the
-# list of kept core dumps, and kombi-net.txt, the head unit's link to the
-# cluster: a ping of it, its IPsec associations and counters, the sockets
-# to it and vsomeipd's lines about its services (root's to
-# read: the logs service gets them from the snapshot its firewall unit takes
-# as root, in SNAPSHOT; run by root, it takes them itself),
+# list of kept core dumps (root's to read: the logs service gets them from
+# the snapshot its firewall unit takes as root, in SNAPSHOT; run by root, it
+# takes them itself), kombi-net.txt, the head unit's link to the cluster as
+# it is now: its IPsec associations and counters, the sockets to it,
+# vsomeipd's lines about its services and a ping of it (patchd collects it
+# as root; run by root, it collects it itself),
 # patchd-logs.json: patchd's carplay, marker and AVB lines and its DLT
 # reader's health, and incidents.txt: the tools' INCIDENT lines with the
 # boots and this export, oldest first (logs_extra.js).
@@ -131,6 +132,7 @@ if [ -f "$HERE/logs_extra.js" ]; then
         done
     fi
     "$NODE" "$HERE/logs_extra.js" patchd "$DIR" > /dev/null 2>&1
+    "$NODE" "$HERE/logs_extra.js" kombi-net "$DIR" > /dev/null 2>&1
 fi
 
 ls -l /var/opt/cluster-render /var/opt/waze-on-cluster /var/opt/waze-on-cluster/journal /var/opt/waze-on-cluster/saved \

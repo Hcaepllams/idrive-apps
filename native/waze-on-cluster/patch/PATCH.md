@@ -319,8 +319,8 @@ change:
 |---|---|---|---|
 | mm (→ `+0x10`) | `0x20ca32` | `ea000000 6e000000` (234x110) | `8a000000 3d000000` (138x61) |
 | px (→ `+0x08`, `+0x18`) | `0x20ca54` | `80070000 84030000` (1920x900) | `40040000 e0010000` (1088x480) |
-| view x,y (u16) + safe width | `0x20ca66` | `00000000 64020000` | `00000000 f8010000` |
-| safe height + safe x,y (u16) | `0x20ca74` | `0e020000 0202c000` | `70010000 1e014800` |
+| view x,y (u16) + safe width | `0x20ca66` | `00000000 64020000` | `00000000 08000000` |
+| safe height + safe x,y (u16) | `0x20ca74` | `0e020000 0202c000` | `70010000 16024800` |
 
 The getters at `0x20ce00`–`0x20cf40` read these fields; the config built from
 them (`0x2078f1`) is what `SetVideoParams` and the view-area report carry.
@@ -347,10 +347,12 @@ through one-field getters: `+0x18` (pixel size), `+0x20`, `+0x22` (view x,
 y), `+0x24` (safe width and height), `+0x2c`, `+0x2e` (safe x, y).
 
 This tool's geometry has its 138x61 mm physical size, the view area at (0,0)
-and a safe area inside the frame, so the safe area 0.10.6 wrote (476x306
-at (306, 72): `dc010000` and `32010000 32014800`) reads as patched and an
-apply rewrites it. A stock geometry has another physical size and a
-safe area inside the frame; any other geometry is not recognised.
+and a safe area inside the frame, so the safe areas earlier releases wrote
+(504x368 at (286, 72): `f8010000` and `70010000 1e014800`; 0.10.6's 476x306
+at (306, 72): `dc010000` and `32010000 32014800`) read as patched, and a
+plan writes the build's default ("Safe area") in their place. A stock
+geometry has another physical size and a safe area inside the frame; any
+other geometry is not recognised.
 `--res stock` and `--panel mid` write the backup's stock immediates back.
 
 ### Safe area
@@ -360,22 +362,43 @@ and keeps its UI, such as the manoeuvre banner, inside the safe area; a car
 capture of the stock geometry shows exactly that. With a full-frame safe area
 the banner lands in the top-left corner, under the cluster's gauge mask.
 
-The default safe area is **504x368 at (286, 72)** (x 286–790, y 72–440):
+The phone also places its car arrow by the safe area. Apple Maps, Google
+Maps and Waze centre it there; Yandex Maps puts it (safe width − 452) / 2
+px right of the safe area's left edge, and at that edge in a safe area
+narrower than 452 px. The default safe area is **8x368 at (534, 72)** (x
+534–542, y 72–440): a strip down the middle of the map the cluster shows,
+whose centre is x 538, so every one of them puts the arrow there, within
+5 px of it (iOS 27.0.1: Yandex Maps 3191, Apple Maps, Google Maps 26.46.1,
+Waze 5.27.5). Google Maps, Waze and Yandex Maps draw the same UI at any
+safe area width. Apple Maps' arrival-time pill would be empty in one this
+narrow; the phone is asked for the map alone (Edit 6), and the turn card
+shows the next manoeuvre and the arrival time (README, "Turn card"). y
+starts below the native model badge, which covers the top of the area to
+y ≈ 64. The physical size does not change where the arrow goes.
+
+**On a build without Edit 6** the phone is asked for its full cluster page
+(ShowUI sends `maps:/car/instrumentcluster`), and the default safe area is
+**504x368 at (286, 72)** (x 286–790, y 72–440), the part of the map the
+gauges and native readouts leave visible:
 
 - x: BMW's own IC_MID safe area (504x456 at (708, 153) on the panel) lies
   inside the map area at (422, 134); in map-area coordinates it spans
   x 286–790, between the native speed readout (to x ≈ 170) and consumption
   readout (from x ≈ 800).
-- y: below the native model badge, which covers the top of the area to
-  y ≈ 64.
+- y: below the native model badge.
 
-A smaller safe area, such as 476x306 at (306, 72), makes Apple Maps show a
-black cluster map or its turn card alone.
+With the full cluster page, a smaller safe area, such as 476x306 at (306,
+72), makes Apple Maps show a black cluster map or its turn card alone. The
+plan chooses the default once it has located Edit 6 in the build.
 
-`--safe WxH+X+Y` writes another (at least 16x16, inside the frame), `--safe
-full` the whole frame; `--res` scales the default. `patchd` reports `res` and
-`safe`, and the app offers CarPlay's Patch button when either differs from the default.
-A high-panel binary with stock geometry reads as partially patched.
+`--safe WxH+X+Y` writes another (at least 8x16, inside the frame) on any
+build, `--safe full` the whole frame; `--res` scales the default, at least
+2 px wide. `patchd` reports `res`, and `safe` as `null` while it is the
+default for that size on that build, the area itself otherwise (patchd.js,
+the protocol): the app offers CarPlay's Patch button when `res` is not
+1088x480 or `safe` is not `null`, and apps up to 0.6.21, which compare
+`safe` with 504x368+286+72, find nothing to update either. A high-panel
+binary with stock geometry reads as partially patched.
 
 ## Edit 5 — map URL
 
@@ -385,8 +408,7 @@ and until then the app shows `Cluster map: Waiting for the phone's map`.
 Edit 5 makes the initial URL `maps:/car/instrumentcluster/map`: the phone
 streams the map from its connection, with no route and no app open. The phone reads
 no options from this URL: on the car (CarPlay 22.28.3), an initial URL with
-`?showETA=yes` brought no arrival-time card in any app. The card is asked
-for in the URL ShowUI sends (Edit 6).
+`?showETA=yes` brought no arrival-time card in any app.
 
 The cluster display's initial URL is a global `std::string` (`0x556e00`),
 which a static initializer builds from `""` (`0x294793`) at `0x7b533`. The
@@ -408,7 +430,7 @@ string `No AltDisp\0maps:/car/instrumentcluster/map?showETA=yes\0` (URL at
 `0x257843`) and the `lea` `48 8d 35 09 c3 1d 00`. The locator recognises
 that form too. `status` shows it as `mapurl: PATCHED WITH ETA (…)`,
 `verify` as `map URL on with ETA`, and `patchd` reports `mapurl:
-"no-eta"`, for which the app shows `Status: Update needed`. An apply, an
+"outdated"`, for which the app shows `Status: Update needed`. An apply, an
 update's `activate` among them, writes this URL over it at both sites, and
 a revert restores the stock bytes from either form.
 
@@ -465,13 +487,13 @@ sites is on that build's `stock` list.
 
 When CarPlay starts the cluster stream, `requestStream` (Edit 3) sends the
 phone `ShowUI(url, uuid)` with the cluster display's URL,
-`maps:/car/instrumentcluster`. Edit 6 sends
-`maps:/car/instrumentcluster?showETA=yes`: the root path, so the phone keeps
-its full cluster page, and `showETA=yes`, which asks for the arrival-time
-card during a route: Google Maps draws an ETA line on the cluster map and
-Apple Maps an arrival pill; Waze ignores it. No other option is set:
-`showSpeedLimit` would draw a second speed-limit sign beside BMW's. Newer
-BMW CarPlay builds send the same option themselves: carplay 23.12.3's
+`maps:/car/instrumentcluster`, the phone's full cluster page: with it Apple
+Maps draws its own manoeuvre card on the cluster map, which the narrow safe
+area (Edit 4) would crush, and an arrival-time pill. Edit 6 sends
+`maps:/car/instrumentcluster/map`, the map alone (the URL Edit 5 gives the
+display), so the phone draws no card of its own; the turn card shows the
+next manoeuvre and the arrival time over the map (README, "Turn card").
+Newer BMW CarPlay builds build the URL themselves: carplay 23.12.3's
 `AlternateDisplays::setShowUiUrl()` appends `?` and carplay.conf's
 `SHOW_UI_OPTIONS` (`showCompass=user&showETA=yes&showSpeedLimit=no`) to the
 URL ShowUI sends.
@@ -482,7 +504,7 @@ getter `CarPlayConstantsRepository::alternateDisplayUrl()` (`0x1fe5e0`).
 The getter has two callers: `requestStream`, which hands its `c_str()` to
 ShowUI, and the display configuration CarPlay builds at start (`0x2073d0`,
 in ConfigCollector), which keeps the URL as built. Only the ShowUI call is
-changed. Its URL needs 40 bytes in the file. ShowUI's result is checked
+changed. Its URL needs 32 bytes in the file. ShowUI's result is checked
 with the call's own log text, `mCinemoCarPlay->ShowUI(
 ::carplay::CarPlayConstantsRepository::alternateDisplayUrl().c_str(),
 …alternateDisplayUuid().c_str())` (`0x2908a0`, 165 bytes), read only by
@@ -492,7 +514,7 @@ loads the URL in place of calling the getter:
 
 | | offset | stock | patched |
 |---|---|---|---|
-| log text | `0x2908a0` (first 64 B) | `mCinemoCarPlay->ShowUI( ::carplay::CarPlayConstantsRepository::a` | `mCinemoCarPlay->ShowUI(\0maps:/car/instrumentcluster?showETA=yes\0` (URL at `0x2908b8`) |
+| log text | `0x2908a0` (first 64 B) | `mCinemoCarPlay->ShowUI( ::carplay::CarPlayConstantsRepository::a` | `mCinemoCarPlay->ShowUI(\0maps:/car/instrumentcluster/map\0` and 8 NULs (URL at `0x2908b8`) |
 | ShowUI's URL | `0x18188a` (11 B) | `e8 51 cd 07 00 4c 89 e7 48 8b 30` → `call 0x1fe5e0 ; mov rdi,r12 ; mov rsi,[rax]` | `4c 89 e7 48 8d 35 24 f0 10 00 90` → `mov rdi,r12 ; lea rsi,[0x2908b8] ; nop` |
 
 The rest of the log text (`lternateDisplayUrl().c_str(), …`) stays in place,
@@ -503,16 +525,24 @@ string and posts it to the phone as a command without waiting for the
 phone's reply, so its result, and the check that throws on an error (Edit 3,
 "Exception risk"), does not depend on the URL.
 
+**The URL with ETA.** Releases 0.10.4 to 0.14.31 sent
+`maps:/car/instrumentcluster?showETA=yes` from the same sites: the log
+text `mCinemoCarPlay->ShowUI(\0maps:/car/instrumentcluster?showETA=yes\0`,
+the same call site. The locator recognises that form too. `status` shows
+it as `showui: PATCHED WITH ETA (…)`, `verify` as `ShowUI URL with ETA`,
+and `patchd` reports `mapurl: "outdated"`, for which the app shows
+`Status: Update needed`. A plan, an update's among them, writes the map
+URL there, and a revert restores the stock bytes from either form.
+
 **Found by** requestStream (Edit 3's "Found by"). Not applicable to a build
 whose name strings include `AlternateDisplays::setShowUiUrl()`: it adds
 carplay.conf's options to the ShowUI URL itself, and `status` shows
 `showui: NOT APPLIED (ShowUI URL: not applicable (…))`; there,
-`SHOW_UI_OPTIONS` in `/etc/carplay.conf` is what to change, and its default
-already asks for the card.
+`SHOW_UI_OPTIONS` in `/etc/carplay.conf` is what to change.
 
 - The log text: the one string starting `mCinemoCarPlay->ShowUI(`, reading
   as `mCinemoCarPlay->ShowUI( ::…CarPlayConstantsRepository::alternateDisplayUrl().c_str(), `
-  and more (stock) or as the patched 64 bytes. One `lea`, in requestStream,
+  and more (stock) or as either patched form's 64 bytes. One `lea`, in requestStream,
   loads it; nothing else loads any byte of its first 64 but, patched, the
   call site's `lea` at the URL; no RELA addend points into them.
 - The URL getter: `maps:/car/instrumentcluster` found once as its own
@@ -533,25 +563,26 @@ already asks for the card.
   the site, and no rel32 branch or call anywhere lands inside the 11 bytes.
 
 A dynamic relocation over either site refuses the edit. Like Edit 5, a
-build where it is not found gets the other edits without it, `status` and
-`probe` show `showui: NOT APPLIED (ShowUI URL: <reason>)`, and `patchd`
-reports `mapurl: "map"` for a patch holding Edit 5 alone.
+build where it is not found gets the other edits without it, and `status`
+and `probe` show `showui: NOT APPLIED (ShowUI URL: <reason>)`.
 
 One site patched and the other not, or a site holding the patched bytes up
 to some byte and the stock bytes after it, or the reverse (a write cut
-short; in the log text, a NUL at either of the patched form's NULs, where
-the stock text has none), reads as unrecognised (`ShowUI URL: partly
-patched`): `apply` refuses it and `revert` writes the whole backup. A
-region-wise `revert` also restores the backup's ShowUI URL sites wherever
-the target holds the patched bytes there. Every mode and both panels apply
-it. An apply over a patch without it adds its sites, and Edit 5's where
-they are stock or hold the URL with ETA. `status` shows `showui: ORIGINAL
-(…)` or `PATCHED (…)`, and `verify` `ShowUI URL stock` or `with ETA`.
-`patchd` reports `mapurl: "eta"` when it is in place; `"no-eta"`, for which
-the app shows `Status: Update needed`, when Edit 5 holds the URL with ETA,
-or one of Edits 5 and 6 is in place and the other stock; `"off"` when both
-are stock, as in a patch of a release without Edit 5, which an update's `activate`
-brings up to date.
+short; in the log text, a NUL where both patched forms have one, after
+`ShowUI(` or at the 64th byte, where the stock text has none), reads as
+unrecognised (`ShowUI URL: partly patched`): `apply` refuses it and
+`revert` writes the whole backup. A region-wise `revert` also restores the
+backup's ShowUI URL sites wherever the target holds either form's bytes
+there. Every mode and both panels apply it. An apply over a patch without
+it adds its sites, and Edit 5's where they are stock or hold the URL with
+ETA. `status` shows `showui: ORIGINAL (…)`, `PATCHED (…)` or `PATCHED
+WITH ETA (…)`, and `verify` `ShowUI URL stock`, `map` or `with ETA`.
+`patchd` reports `mapurl: "map"` when Edits 5 and 6 are in place, or the
+one of them a build has; `"outdated"`, for which the app shows
+`Status: Update needed`, when either holds the URL with ETA, or one of
+Edits 5 and 6 is in place and the other stock; `"off"` when both are
+stock, as in a patch of a release without Edit 5, which an update's
+`activate` brings up to date.
 
 carplay 23.12.3 has `setShowUiUrl`, so the edit does not apply there (nor
 do Edits 2–4, whose sites it lacks). On carplay 21.27.4 `probe` says
@@ -1419,9 +1450,9 @@ original is unknown. The edit:
 
 - a 1280x720 stream with the UI in its top 1280x564 (margins 0x156 at
   0,0), the map slot's 2.27:1;
-- the safe area 592x432 at (336, 84): the CarPlay safe area of the map
-  slot, 504x368 at (286, 72), at the stream's scale, so the turn card stays
-  where the gauges leave the slot clear;
+- the safe area 592x432 at (336, 84): 504x368 at (286, 72) of the map
+  slot at the stream's scale, the part the gauges leave clear, so the
+  turn card stays there;
 - the density chosen (150–400 dpi in steps of 10, 180 by default; kept in
   `/var/opt/waze-on-cluster/aa-density`). A lower one makes the phone take
   the screen for a larger one: more map, smaller text.
@@ -1702,7 +1733,7 @@ and a failing patch is not tried again:
   URL; earlier releases wrote `mapurl: true` for Edit 5's URL, the URL
   with ETA as a string, and no `showui`), and in `res` the geometry Edit 4
   advertised (pixel size, size in mm and safe area, as
-  `1088x480/138x61/504x368+286+72`; `false` for the stock one; releases
+  `1088x480/138x61/8x368+534+72`; `false` for the stock one; releases
   before 0.10.6 wrote none).
 - `/var/opt/waze-on-cluster/boot-recovery.json`, written whole: a
   temporary file, fsync'd, renamed over it, the folder fsync'd. A write
