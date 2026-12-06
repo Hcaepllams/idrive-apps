@@ -58,6 +58,18 @@
  *                          CONTEXTS crashes, where it crashed: signal,
  *                          kernel stack, executable mappings, crash ids and
  *                          summary (aapdCrashesText)
+ *       kombi-net.txt      the head unit's link to the cluster (KOMBI), whose
+ *                          display service the map needs (kombiNetText):
+ *                          a ping of it, strongSwan's IPsec associations
+ *                          (ipsec statusall) and its journal, the kernel's
+ *                          IPsec counters, the head unit's TCP and UDP
+ *                          sockets to it and vsomeipd's journal lines about
+ *                          services coming and going. Each command only
+ *                          reads, with fixed arguments, no shell, and is
+ *                          killed after its time; SPIs, long hex runs and
+ *                          hex dumps are left out. The cluster's fault
+ *                          codes are not read: that takes diagnostic
+ *                          requests to the cluster.
  *
  *   node logs_extra.js patchd <dir>
  *       patchd-logs.json: patchd's carplay, marker and AVB lines, its DLT
@@ -117,6 +129,19 @@ var CODING = '/dev/shm/rawcodingdata';
 var KOMBI = require('./coding.js').KOMBI_DIR;
 var CONTEXTS = 3;
 var CONTEXT_MAX = 4 * 1024 * 1024;
+/* The cluster on the car's internal network, and the tools of the head
+ * unit's firmware (BusyBox ping and netstat; strongSwan's stroke, which
+ * its ipsec script runs for statusall). */
+var KOMBI_ADDR = process.env.WOC_KOMBI_ADDR || '160.48.199.96';
+var NET_TOOLS = {
+    ping: process.env.WOC_PING || '/bin/ping',
+    stroke: process.env.WOC_STROKE || '/usr/libexec/ipsec/stroke',
+    netstat: process.env.WOC_NETSTAT || '/bin/netstat',
+    journalctl: process.env.WOC_JOURNALCTL || '/bin/journalctl'
+};
+var NET_MS = Number(process.env.WOC_NET_MS) || 5000;
+var NET_LINES = 60;
+var NET_JOURNAL_MAX = 2 * 1024 * 1024;
 var DUMPS = [SIN + '/crashhandler/coredumps', SIN + '/crashhandler/gpu_hangs', SIN + '/gcd', SIN + '/dlt-cdh', '/var/opt/kerneldump'];
 
 function r(p) { return ROOT + p; }
@@ -314,6 +339,72 @@ function contextParts(src) {
     return out.join('\n') + (src.more ? '(cut at ' + CONTEXT_MAX + ' bytes)\n' : '');
 }
 
+/* A tool's output (stdout and stderr), killed after ms, at most max bytes
+ * (more: none); note: how it ended when not with exit 0. */
+function runTool(tool, args, ms, max) {
+    var res = cp.spawnSync(tool, args, { cwd: '/', encoding: 'utf8', timeout: ms, killSignal: 'SIGKILL', maxBuffer: max || 4 * CAP,
+        stdio: ['ignore', 'pipe', 'pipe'] });
+    if (res.error)
+        return { out: '', note: '(' + (res.error.code === 'ETIMEDOUT' ? 'killed after ' + ms + ' ms' : tool + ': ' + res.error.code) + ')\n' };
+    return { out: String(res.stdout || '') + String(res.stderr || ''),
+        note: res.status ? '(exit ' + res.status + ')\n' : res.signal ? '(' + res.signal + ')\n' : '' };
+}
+
+function runText(tool, args, ms) {
+    var r = runTool(tool, args, ms);
+    return (r.out || (r.note ? '' : '(no output)\n')) + r.note;
+}
+
+/* IPsec SPIs (8 or 16 hex digits with _i, _o or _r, or after "SPI"), hex
+ * runs of 16 or more digits and lines holding a hex dump: left out. */
+function hideKeys(text) {
+    return text.split('\n').filter(function (l) { return !/(^|\s)[0-9a-f]+:(\s+[0-9a-f]{2}){4,}/i.test(l); }).join('\n')
+        .replace(/\b[0-9a-f]{8}(?:[0-9a-f]{8})?_[ior]\b\*?/gi, '<spi>')
+        .replace(/\b(SPIs?\b[\s:=]*)(?:0x)?[0-9a-f]{8}(?:[0-9a-f]{8})?\b/gi, '$1<spi>')
+        .replace(/(0x)?[0-9a-f]{16,}/gi, '<hex>');
+}
+
+/* A /proc file, which says it is empty: read until its end, at most CAP. */
+function procText(file) {
+    var fd;
+    try { fd = fs.openSync(file, 'r'); } catch (e) { return '(' + e.code + ')\n'; }
+    try {
+        var b = Buffer.alloc(CAP), n = 0, k;
+        while (n < CAP && (k = fs.readSync(fd, b, n, CAP - n, null)) > 0) n += k;
+        return n ? b.slice(0, n).toString('utf8') : '(empty)\n';
+    } catch (e) {
+        return '(' + (e.code || e.message) + ')\n';
+    } finally { fs.closeSync(fd); }
+}
+
+/* The last n lines of a tool's output that match re, then how it ended. */
+function lastLines(r, re, n) {
+    var lines = r.out.split('\n').filter(function (l) { return re.test(l); });
+    return (lines.length > n ? '(the last ' + n + ' of ' + lines.length + ')\n' : '') +
+        (lines.length ? lines.slice(-n).join('\n') + '\n' : '(none)\n') + r.note;
+}
+
+function kombiNetText() {
+    /* the ping last: its packets may make strongSwan set up an association */
+    var t = NET_TOOLS, out = [], at = KOMBI_ADDR;
+    out.push('-- IPsec associations (ipsec statusall; SPIs left out)');
+    out.push(hideKeys(runText(t.stroke, ['statusall'], NET_MS)));
+    out.push('-- strongSwan\'s journal, this boot (the last ' + NET_LINES + ' lines; SPIs left out)');
+    out.push(hideKeys(lastLines(runTool(t.journalctl, ['-b', '-q', '-o', 'short-precise', '--no-pager', '-n', String(NET_LINES),
+        '-u', 'strongswan', '-u', 'ipseccontroller'], NET_MS), /\S/, NET_LINES)));
+    out.push('-- the kernel\'s IPsec counters (/proc/net/xfrm_stat)');
+    out.push(procText(r('/proc/net/xfrm_stat')));
+    out.push('-- the head unit\'s TCP and UDP sockets to ' + at + ' (netstat -tun)');
+    var re = new RegExp('(^|\\s)' + escapeRe(at) + ':');
+    out.push(lastLines(runTool(t.netstat, ['-tun'], NET_MS), re, NET_LINES));
+    out.push('-- vsomeipd\'s journal, this boot: services coming and going (the last ' + NET_LINES + ')');
+    out.push(lastLines(runTool(t.journalctl, ['-b', '-q', '-o', 'short-precise', '--no-pager', '-n', '3000', '-u', 'vsomeipd'], NET_MS,
+        NET_JOURNAL_MAX), /availab|offer|subscri/i, NET_LINES));
+    out.push('-- ping ' + at + ' (2, at most 2 s)');
+    out.push(runText(t.ping, ['-c', '2', '-w', '2', at], NET_MS));
+    return out.join('\n');
+}
+
 function snapshot(dir) {
     writeParts(dir, [
         ['restartInfo-recmgr.xml', fileText(r(SIN + '/recmgr/restartInfo.xml'))],
@@ -322,6 +413,7 @@ function snapshot(dir) {
         ['recmgr-crashes.txt', crashesText],
         ['core-dumps.txt', dumpsText],
         ['aapd-crashes.txt', aapdCrashesText],
+        ['kombi-net.txt', kombiNetText],
     ]);
 }
 

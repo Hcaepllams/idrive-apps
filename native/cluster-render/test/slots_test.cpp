@@ -4136,8 +4136,8 @@ static void stalled_fetches()
     n.run(5000);
     ok("no answer after a stall: 2 in a row, republished",
        calls_are("release map; unpublish map") &&
-           has(logged(), "INCIDENT target map stalled: no answer after a fetch accepted and never completed in 5000 "
-                         "ms, 2 in a row; republishing its scene"));
+           has(logged(), "INCIDENT target map stalled: no answer after a stalled fetch in 5000 ms, 2 in a row; "
+                         "republishing its scene"));
 
     n.port.up = false;   /* the display service gone and back: the count starts over */
     n.m.on_availability(false, n.now);
@@ -4190,6 +4190,135 @@ static void stalled_fetches()
     ok("two targets stalling three times together: one reconnect",
        stuck == 1 && has(logged(), "target panel: 3 stalled fetches in a row; the RAMSES framework "
                                    "was reconnected 0 s ago: not again before 60 s"));
+    calls.clear();
+}
+
+/* On the car: the KOMBI restarted with the head unit, its renderer left the
+ * RAMSES session and never joined again, and the KOMBI failed every fetch
+ * of the warm scene (E_FETCH_STATUS_FAILED, about 30 ms after the request)
+ * outside the fresh and not-ready windows. Counted as stalls: the 2nd in a
+ * row republishes the scene, every 3rd reconnects. */
+static void failed_fetches()
+{
+    Rig r;
+    int stuck = 0;
+    r.m.on_renderer_stuck = [&stuck](int64_t) { stuck++; };
+    r.m.want(0, true, true);
+    r.m.tick(r.now);
+    ok("fetch failed: published and requested", calls_are("publish map; request map"));
+    logged();
+    r.run(2500);   /* past the fresh window */
+    r.m.on_refused(kMapScene, Refusal::FetchFailed, "E_FETCH_STATUS_FAILED", r.now);
+    std::string l = logged();
+    ok("1st failure: taken down, its scene kept, the ladder's 2 s, no reconnect",
+       calls_are("release map") && r.m.published(0) && r.state(0) == TargetState::Waiting &&
+           r.m.status(0).retry_ms == r.now + 2000 && stuck == 0 &&
+           has(l, "INCIDENT target map stalled: fetch failed (E_FETCH_STATUS_FAILED), 1 in a row; its scene kept; "
+                  "asking again on the ladder"));
+    until_acquiring(r, 0);
+    ok("fetch failed: asked again with its warm scene", calls_are("request map"));
+    r.run(30);
+    r.m.on_refused(kMapScene, Refusal::FetchFailed, "E_FETCH_STATUS_FAILED", r.now);
+    l = logged();
+    ok("2nd failure in a row: its scene republished, no reconnect",
+       calls_are("release map; unpublish map") && !r.m.published(0) && stuck == 0 &&
+           has(l, "INCIDENT target map stalled: fetch failed (E_FETCH_STATUS_FAILED), 2 in a row; republishing its "
+                  "scene"));
+    until_acquiring(r, 0);
+    ok("fetch failed: the next request publishes it fresh", calls_are("publish map; request map"));
+    for (int k = 0; k < SlotManager::kFreshRetries; k++) {
+        r.run(30);
+        r.m.on_refused(kMapScene, Refusal::FetchFailed, "E_FETCH_STATUS_FAILED", r.now);
+        until_acquiring(r, 0);
+    }
+    ok("fetch failed: the fresh retries are not counted", stuck == 0 && !has(logged(), "3 in a row"));
+    joined();
+    r.run(30);
+    r.m.on_refused(kMapScene, Refusal::FetchFailed, "E_FETCH_STATUS_FAILED", r.now);
+    l = logged();
+    ok("3rd failure in a row: republished, exactly one reconnect",
+       calls_are("release map; unpublish map") && stuck == 1 &&
+           has(l, "INCIDENT target map reconnecting the RAMSES framework: 3 stalled fetches in a row"));
+
+    /* A showing starts the count over. */
+    until_acquiring(r, 0);
+    r.m.on_shown(kMapScene, r.now);
+    r.run(40000);
+    r.m.on_lost(kMapScene, "fetch removed", r.now);
+    r.run(15000);   /* past the not-ready window */
+    until_acquiring(r, 0);
+    logged();
+    r.run(30);
+    r.m.on_refused(kMapScene, Refusal::FetchFailed, "E_FETCH_STATUS_FAILED", r.now);
+    ok("fetch failed after a showing: 1 in a row again, its scene kept",
+       r.m.published(0) && stuck == 1 && has(logged(), "1 in a row; its scene kept"));
+
+    Rig n;   /* the display answering nothing after a failed fetch: counted as a stall */
+    n.m.want(0, true, true);
+    n.m.tick(n.now);
+    n.run(2500);
+    n.m.on_refused(kMapScene, Refusal::FetchFailed, "E_FETCH_STATUS_FAILED", n.now);
+    until_acquiring(n, 0);
+    joined();
+    logged();
+    n.run(5000);
+    ok("no answer after a failed fetch: 2 in a row, republished",
+       calls_are("release map; unpublish map") &&
+           has(logged(), "INCIDENT target map stalled: no answer after a stalled fetch in 5000 ms, 2 in a row; "
+                         "republishing its scene"));
+
+    Rig s;   /* the renderer subscribed to the scene: the session works, nothing counted */
+    s.m.on_renderer_stuck = [&stuck](int64_t) { stuck++; };
+    stuck = 0;
+    s.m.want(0, true, true);
+    s.m.tick(s.now);
+    s.m.on_subscription(kMapScene, true, false, kRenderer, s.now);
+    logged();
+    for (int k = 0; k < 2 * SlotManager::kReconnectAfter; k++) {
+        s.run(2500);
+        s.m.on_refused(kMapScene, Refusal::FetchFailed, "E_FETCH_STATUS_FAILED", s.now);
+        until_acquiring(s, 0, 60000);
+    }
+    ok("fetch failed with the renderer subscribed: the ladder alone",
+       stuck == 0 && s.m.published(0) && !has(logged(), "stalled"));
+
+    Rig o;   /* another target shown: the session works, nothing counted, the shown target left alone */
+    o.m.on_renderer_stuck = [&stuck](int64_t) { stuck++; };
+    stuck = 0;
+    o.m.want(2, true, false);
+    o.m.tick(o.now);
+    o.m.on_shown(kPanelScene, o.now);
+    o.m.want(0, true, true);
+    o.m.tick(o.now);
+    logged();
+    for (int k = 0; k < 2 * SlotManager::kReconnectAfter; k++) {
+        o.run(2500);
+        o.m.on_refused(kMapScene, Refusal::FetchFailed, "E_FETCH_STATUS_FAILED", o.now);
+        until_acquiring(o, 0, 60000);
+    }
+    ok("fetch failed with another target shown: the ladder alone, that target still shown",
+       stuck == 0 && o.m.published(0) && !has(logged(), "stalled") && o.state(2) == TargetState::Shown);
+
+    Rig c;   /* stalls while wanted, then a time not wanted (still preloaded): the reconnect count starts over */
+    c.port.preloads_ok = true;
+    c.m.on_renderer_stuck = [&stuck](int64_t) { stuck++; };
+    stuck = 0;
+    c.m.want(0, true, true, true, true, true);
+    c.m.tick(c.now);
+    for (int k = 0; k < SlotManager::kReconnectAfter - 1; k++) {
+        c.run(2500);
+        c.m.on_refused(kMapScene, Refusal::FetchFailed, "E_FETCH_STATUS_FAILED", c.now);
+        until_acquiring(c, 0, 60000);
+    }
+    c.m.want(0, false, false, true, true, true);
+    c.run(100);
+    c.m.want(0, true, true, true, true, true);
+    until_acquiring(c, 0, 60000);
+    logged();
+    c.run(2500);
+    c.m.on_refused(kMapScene, Refusal::FetchFailed, "E_FETCH_STATUS_FAILED", c.now);
+    ok("wanted again after a time not wanted: no reconnect at its next failure",
+       stuck == 0 && has(logged(), "stalled"));
     calls.clear();
 }
 
@@ -4986,6 +5115,7 @@ int main()
     keep_panel_and_hud();
     keep_guide();
     stalled_fetches();
+    failed_fetches();
     boot_hold();
     preload_load_and_map();
     preload_untouched();

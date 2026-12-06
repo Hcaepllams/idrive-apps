@@ -26,7 +26,9 @@
 # the patch records, the aapd boot recovery's state, the restart records the
 # boot step kept, the deploy tool's versions and state, and the cluster the
 # car is coded with, BMW's restart records, recmgr's crash table and the
-# list of kept core dumps (root's to
+# list of kept core dumps, and kombi-net.txt, the head unit's link to the
+# cluster: a ping of it, its IPsec associations and counters, the sockets
+# to it and vsomeipd's lines about its services (root's to
 # read: the logs service gets them from the snapshot its firewall unit takes
 # as root, in SNAPSHOT; run by root, it takes them itself),
 # patchd-logs.json: patchd's carplay, marker and AVB lines and its DLT

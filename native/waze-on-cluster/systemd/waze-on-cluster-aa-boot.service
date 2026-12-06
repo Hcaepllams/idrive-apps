@@ -21,7 +21,12 @@ Before=aapd.service
 # read-write only to write the verified originals, then read-only again.
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=-/usr/bin/node /var/opt/waze-on-cluster/current/recovery.js boot aapd
+# The step is native (woc-recovery boot aapd): it counts, arms, and at the
+# threshold turns the patch in memory off; a boot that needs more it hands
+# to recovery.js. Where current/ holds no woc-recovery that runs and knows
+# the step (--check boot; a rollback to an earlier release keeps this unit),
+# the unit runs recovery.js's own step.
+ExecStart=-/bin/sh -c 'd=/var/opt/waze-on-cluster/current; [ "$$("$$d/woc-recovery" --check boot 2>/dev/null)" = boot ] && exec "$$d/woc-recovery" boot aapd; exec /usr/bin/node "$$d/recovery.js" boot aapd'
 # The step exits by 66 s whatever hangs (recovery.js BOOT_EXIT_MS), inside
 # the start timeout. A stop mid-restore lets it finish, inside the stop
 # timeout, so / is not left writable; KillMode=mixed signals only the step,

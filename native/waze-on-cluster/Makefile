@@ -10,16 +10,18 @@
 #                             the aapd locator on every build in AAPD_BIN and
 #                             AAPD_BINS, patchd patch/install activation/DLT/restart/driver profiles, the CarPlay
 #                             Wi-Fi band, capture, boot-recovery, journal keeper, logs
-#                             page, the logs archive and its firewall rule, unit tests, and
-#                             every release's patcher and boot recovery against this one's patch
+#                             page, the logs archive and its firewall rule, unit tests,
+#                             every release's patcher and boot recovery against this one's patch,
+#                             and the daemons' own tests and lints (cargo test, clippy)
 #   make test-x86             the C++ host tests built and run with the unit's toolchain
 #                             in Docker (x86-64: the SSE2 paths against their scalar twins)
 #   make test-firmware ROOTFS=<dir>
 #                             DLT capture against the firmware's own dlt-daemon,
 #                             libdlt, dlt-receive, dlt-control and /etc/dlt.conf,
 #                             in Docker
-#   make target               head-unit binaries build/target/waze-on-cluster
-#                             and woc-aa-relays,
+#   make target               head-unit binaries build/target/waze-on-cluster,
+#                             woc-aa-relays, and the daemons woc-recovery and
+#                             woc-journal (Rust, static: daemon/),
 #                             built in Docker (Ubuntu 18.04 amd64: gcc 7.5,
 #                             glibc 2.27, the unit's libstdc++ ABI), linked
 #                             against stubs of the unit's libmfxhw64, libva,
@@ -60,7 +62,7 @@ WOC_SRC = src/main.cpp src/refused.cpp src/video_producer.cpp src/freeze_watch.c
 CR_SRC  = $(CR)/client/client.cpp $(CR)/client/protocol.cpp
 SRC     = $(WOC_SRC) $(CR_SRC) $(CR)/src/config.cpp $(CR)/src/log.cpp $(CR)/src/head_unit.cpp
 
-.PHONY: all test test-bin test-cpp test-node test-x86 test-x86-in-docker test-firmware target target-in-docker test-preload test-preload-in-docker clean
+.PHONY: all test test-bin test-cpp test-node test-x86 test-x86-in-docker test-firmware target target-in-docker daemons-target test-daemon test-preload test-preload-in-docker clean
 
 CPP_TESTS = $(BUILD)/host/nal_reader_test $(BUILD)/host/rtp_h264_test $(BUILD)/host/udp_probe_test \
 		$(BUILD)/host/map_feed_test $(BUILD)/host/keyframe_wait_test $(BUILD)/host/freeze_watch_test \
@@ -85,7 +87,7 @@ RUN_JOBS ?= $(JOBS)
 
 test:
 	$(MAKE) -j$(JOBS) test-bin
-	$(MAKE) -j$(RUN_JOBS) --output-sync=target $(CPP_RUNS) $(NODE_RUNS)
+	$(MAKE) -j$(RUN_JOBS) --output-sync=target $(CPP_RUNS) $(NODE_RUNS) test-daemon
 
 test-bin: $(CPP_TESTS)
 	$(MAKE) -C $(CR) test-kit-bin BUILD=$(abspath $(BUILD))/kit
@@ -93,18 +95,37 @@ test-bin: $(CPP_TESTS)
 # The patchers, patchd and boot recovery under the umask an installer may
 # set (077): every file they replace keeps the mode its service needs.
 NODE_TESTS = locate permissions file_mode mutation undo rollback_conf patch patchd_patch patchd_activate \
-	patchd_hud patchd_profile patchd_profile_write patchd_dlt patchd_reboot patchd_wifi wifi_band dlt_capture capture_host recovery \
-	recovery_lock recmgr_list inmem journal_keep logs collect_logs logs_fw units x86_flow aapd_locate aapd head_unit coding
+	patchd_hud patchd_profile patchd_profile_write patchd_dlt patchd_reboot patchd_wifi wifi_band dlt_capture capture_host recovery recovery_watcher recovery_boot \
+	recovery_lock recmgr_list inmem journal_keep journal_keep_native logs collect_logs logs_fw units x86_flow aapd_locate aapd head_unit coding
 NODE_RUNS = $(addprefix node-,$(NODE_TESTS)) $(addprefix node-rollback.,$(ROLLBACK_PART_IDS))
 
-test-node:
+test-node: $(DAEMONS_HOST)
 	$(MAKE) -j$(RUN_JOBS) --output-sync=target $(NODE_RUNS)
 
-node-rollback.%:
-	umask 077 && $(NODE) patch/test/rollback_test.js --part $*/$(words $(ROLLBACK_PART_IDS))
+# The daemons (daemon/, Rust): the tests that run the watcher or the journal
+# keeper run them, built for this host with the toolchain
+# daemon/rust-toolchain.toml pins (WOC_WATCHER, WOC_JOURNAL_KEEPER).
+CARGO        ?= cargo
+DAEMON_SRC    = daemon/Cargo.toml daemon/Cargo.lock daemon/rust-toolchain.toml $(wildcard daemon/src/*.rs daemon/src/bin/*.rs)
+DAEMONS_HOST  = $(BUILD)/cargo/host.stamp
+DAEMON_BIN    = $(abspath $(BUILD))/cargo/host/release
 
-node-%:
-	umask 077 && $(NODE) patch/test/$*_test.js
+$(DAEMONS_HOST): $(DAEMON_SRC)
+	cd daemon && CARGO_TARGET_DIR=$(abspath $(BUILD))/cargo/host $(CARGO) build --release --locked
+	touch $@
+
+# The daemons' unit tests, and clippy with every warning an error.
+test-daemon: $(DAEMONS_HOST)
+	cd daemon && CARGO_TARGET_DIR=$(abspath $(BUILD))/cargo/host $(CARGO) test --release --locked
+	cd daemon && CARGO_TARGET_DIR=$(abspath $(BUILD))/cargo/host $(CARGO) clippy --release --locked --all-targets -- -D warnings
+
+WATCHER_ENV = WOC_WATCHER=$(DAEMON_BIN)/woc-recovery WOC_JOURNAL_KEEPER=$(DAEMON_BIN)/woc-journal
+
+node-rollback.%: $(DAEMONS_HOST)
+	umask 077 && $(WATCHER_ENV) $(NODE) patch/test/rollback_test.js --part $*/$(words $(ROLLBACK_PART_IDS))
+
+node-%: $(DAEMONS_HOST)
+	umask 077 && $(WATCHER_ENV) $(NODE) patch/test/$*_test.js
 
 CPP_RUNS = $(patsubst $(BUILD)/host/%_test,run-%,$(filter-out $(LINUX_TESTS),$(CPP_TESTS))) run-linux run-kit
 
@@ -251,12 +272,25 @@ $(BUILD)/host/opt_in_test: test/opt_in_test.cpp src/opt_in.cpp src/opt_in.h $(CR
 	$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/opt_in_test.cpp src/opt_in.cpp $(CR)/src/config.cpp $(CR)/src/log.cpp -lpthread
 
 # ---- target binary (in Docker) --------------------------------------------
-target:
+target: daemons-target
 	$(DOCKER_IMAGE)
 	docker run --rm --platform linux/amd64 --user "$$(id -u):$$(id -g)" -v "$(CURDIR):/w" -v "$(abspath $(CR)):/cr" -w /w $(IMAGE) \
 		make -s -j$(JOBS) BUILD=$(BUILD) CR=/cr target-in-docker
 
 target-in-docker: $(T)/waze-on-cluster $(T)/woc-aa-relays $(T)/libwocpatch.so
+
+# The daemons for the head unit: static (musl), in the image
+# daemon/docker/Dockerfile pins, the crates Cargo.lock names; each checked
+# to load nothing from the unit (no interpreter, no shared library).
+RUST_IMAGE := woc-daemon-build:$(shell cksum < daemon/docker/Dockerfile | cut -d' ' -f1)
+daemons-target:
+	docker image inspect $(RUST_IMAGE) >/dev/null 2>&1 || docker build --progress=plain --platform linux/amd64 -t $(RUST_IMAGE) daemon/docker
+	docker run --rm --platform linux/amd64 --user "$$(id -u):$$(id -g)" -v "$(CURDIR):/w" -w /w/daemon -e CARGO_HOME=/w/$(BUILD)/cargo/home \
+		-e CARGO_TARGET_DIR=/w/$(BUILD)/cargo/target $(RUST_IMAGE) sh -c 'set -e; \
+		cargo build --release --locked --target x86_64-unknown-linux-musl; \
+		for b in woc-recovery woc-journal; do f=/w/$(BUILD)/cargo/target/x86_64-unknown-linux-musl/release/$$b; \
+			if readelf -lW $$f | grep -q INTERP || readelf -dW $$f | grep -q NEEDED; then echo "$$b: not static" >&2; exit 1; fi; \
+			mkdir -p /w/$(T); cp $$f /w/$(T)/$$b; echo "$(T)/$$b: static"; done'
 
 # The in-memory carplay patch (preload/wocpatch.c, PATCH.md "In memory"):
 # C, no C++ runtime, libc and libdl only; exports only the open functions its

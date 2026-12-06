@@ -165,7 +165,10 @@
 #ifndef CRS_COMPOSITOR_H
 #define CRS_COMPOSITOR_H
 
+#include <algorithm>
+#include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -238,6 +241,26 @@ public:
     /* A client's vertex or fragment shader, in bytes: compiled in the
      * render loop, so kept small. */
     static const size_t kMaxShader = 65536;
+    /* Shader pacing (README.md "Shader pacing"): the iDrive 7 display
+     * compiles each client shader it has not had since its display service
+     * came up in its render loop, which its watchdog resets after 1.2 s.
+     * Up to burst new shaders reach it at once, then one every ms
+     * milliseconds across targets; a layer bringing one past that waits its
+     * turn, a layer whose shaders it has goes at once. ms 0: no pacing. */
+    void set_shader_pace_ms(int ms, int burst)
+    {
+        shader_pace_ms_ = ms;
+        shader_burst_ = std::max(1, burst);
+        fx_tokens_ = fx_cap_ = shader_burst_;
+    }
+    /* A layer that waited for its shaders' turn is attached now (the loss
+     * guard counts it as the owner's change on target). */
+    std::function<void(uint64_t owner, int target, int64_t now_ms)> on_admitted;
+    bool paces_shaders() const { return shader_pace_ms_ > 0; }
+    /* The display service went away: the display compiles every shader
+     * again. */
+    void forget_shaders();
+    static const char *const kShaderWaitReason;
 
     /* The byte budget all layers share starts at the governor's cap
      * (budget.start_bps, else budget.max_bps; 0: none) and follows it
@@ -634,6 +657,9 @@ private:
         std::map<std::pair<uint32_t, std::string>, uint32_t> binds;   /* (part, sampler) -> asset */
         std::map<std::pair<uint32_t, std::string>, uint32_t> links;   /* (part, uniform) -> value */
         uint32_t font = 0;     /* a text layer's font */
+        /* A shader of it the display has not had since its display service
+         * came up waits its turn (shader pacing): not attached yet. */
+        bool fx_wait = false;
     };
     struct FontEntry {
         uint64_t owner = 0;
@@ -740,6 +766,10 @@ private:
         /* The occlusion walk's layers above the lowest video, by draw
          * order: kept to save allocating it each tick. */
         std::vector<std::pair<int32_t, uint32_t>> walk;
+        /* New shaders sent into its scene while the display fetches it
+         * (shader pacing): the display gets them as one whole when it
+         * subscribes; until then they count against the burst. */
+        std::set<size_t> fx_pending;
     };
     struct VideoSpec {
         uint32_t id = 0;
@@ -1011,6 +1041,29 @@ private:
     uint64_t host_serial_ = 0;
     uint64_t status_gen_ = 1;
     bool arrangement_dirty_ = true;
+    /* Shader pacing (set_shader_pace_ms): by effect, its shaders' hash. */
+    int shader_pace_ms_ = 0, shader_burst_ = 1;
+    std::map<int, size_t> fx_hash_;
+    std::set<size_t> fx_sent_;   /* the shaders the display has had */
+    double fx_tokens_ = 1;       /* new shaders that may go now */
+    double fx_cap_ = 1;          /* what fx_tokens_ refills up to: the burst less what targets being fetched hold */
+    int64_t fx_refill_ms_ = -1;
+    bool fx_waiting_ = false;
+    std::vector<size_t> shader_hashes(const Entry &e) const;
+    /* A new shader may go into target's scene: the display is fetching it
+     * or has it. */
+    bool shaders_turn(int target) const { return slots_->fetching(target) || slots_->fetched(target); }
+    /* e's new shaders may go now, taking their turn; false: it waits. */
+    bool shaders_go(const Entry &e);
+    void refill_shaders();
+    /* Each target's pending shaders: the display's once it has the scene;
+     * forgotten with the scene; when a fetch ends without the display
+     * having it, the layers that brought them wait their turn again. */
+    void settle_shaders();
+    void admit_shaders();
+    /* e (in canvas in, or none) leaves the scene to wait for its shaders'
+     * turn. */
+    void withdraw(Entry &e, CanvasEntry *in);
     int64_t now_ms_ = 0;
     std::vector<FpsRequest> fps_requests_;
     bool capped_ = false;   /* a video's clock may be held: cap_videos() has work */

@@ -152,6 +152,12 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.12.0
+      # the daemons' toolchain, the one daemon/rust-toolchain.toml pins
+      # (rustup is preinstalled on the runner); make target builds them in
+      # Docker in the release jobs
+      - if: needs.changes.outputs.waze-on-cluster == 'true'
+        working-directory: native/waze-on-cluster/daemon
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --component clippy
       - if: needs.changes.outputs.waze-on-cluster == 'true'
         run: make -C native/waze-on-cluster test
       - run: node apps/robertn_waze_cluster/tools/test_control.js

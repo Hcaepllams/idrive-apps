@@ -1641,7 +1641,7 @@ Android Auto has the same recovery, with a counter of its own, and the
 sections below apply to aapd as to CarPlay, with `aapd.service`,
 `/var/opt/waze-on-cluster/aa-boot-recovery.json`, the shutdown record
 `shutdown-aapd` and the boot step `waze-on-cluster-aa-boot.service`
-(`recovery.js boot aapd`, `Before=aapd.service`). For the patch in memory
+(`woc-recovery boot aapd`, `Before=aapd.service`). For the patch in memory
 the restore turns it off as carplay's ("In memory"); for an earlier
 release's patch in the files it puts back aapd and aapd.conf. A SIGKILL of aapd ends it failed with `Result=signal`,
 `ExecMainCode=2`, `ExecMainStatus=9`; that is no crash, and the watcher
@@ -1748,7 +1748,7 @@ and a failing patch is not tried again:
   `/var/opt/mgu-deploy/restart-requested` (mgu-store deploy/README.md,
   "Safe mode"); boot recovery reads both.
 
-**The boot step** (`recovery.js boot`, `waze-on-cluster-boot.service`, a
+**The boot step** (`woc-recovery boot carplay`, `waze-on-cluster-boot.service`, a
 oneshot wanted by `multi-user.target`, `Before=carplay.service`, which
 `late.target` starts after `multi-user.target`). It reads the state, the
 previous start's shutdown record, `restart-requested`, the other service's
@@ -1757,7 +1757,16 @@ binary and, with no shutdown record, a `stat` of the two restart records
 and the boot's start time, and recmgr's newest crash key: when it arms a
 start, and when it counts a start whose CarPlay ran healthy and that ended
 with no record (below). It reads nothing else, and the binary only to
-restore it.
+restore it. The step is native (Rust, `../daemon/`), `recovery.js`'s
+`boot` rule for rule. A boot that needs more than counting, arming or
+turning the patch in memory off it hands whole to `recovery.js boot`
+before it reads anything else: a head unit that refuses our parts, a file
+that lacks its user's access, our backup beside the service's files,
+restart records to keep, a plan to make or adopt, or a cluster coding not
+published, other than high_4_1 or other than the plan was made for. Where
+`current/` holds no `woc-recovery` that runs and knows the step
+(`woc-recovery --check boot`; a rollback to an earlier release keeps the
+newer unit), the unit runs `recovery.js boot`.
 
 A start counts as failed only on evidence of a crash. The evidence is the
 restart record recmgr or crashhandler writes when it asks for a head-unit
@@ -1963,8 +1972,17 @@ patch again. A restore on a head unit that refuses our parts is recorded
 `by: "refused"`, not as `recovered`, and the app says `Not supported on
 this head unit` there.
 
-**The watcher** (`recovery.js`, `waze-on-cluster-recovery.service`, after
-the boot step) follows CarPlay by run (systemd's `InvocationID`). While a
+**The watcher** (`waze-on-cluster-recovery.service`, after the boot step)
+is native, `woc-recovery` (Rust, `../daemon/`): `recovery.js`'s watcher rule
+for rule, on the same files and locks. Its boot decision for each service
+as it starts (the same as the boot step's, plus a plan still to make and the
+cluster coding's check) and a restore of a patch written to a file run as
+`recovery.js` (`watcher-start`, `restore`), in a Node process that ends
+once they are done; a patch in memory it turns off itself. Where `current/`
+holds no `woc-recovery` that runs and knows the watcher (`woc-recovery
+--check watch`; a rollback to an earlier release keeps the newer unit), the
+unit runs `recovery.js`'s own watcher. It follows CarPlay by run
+(systemd's `InvocationID`). While a
 run is active it checks every second that its main PID is in `/proc` and
 asks systemd every 60 s, or at once when the PID is gone; while CarPlay is
 down it asks every 5 s. A run that ended `failed` (a `Result` other than
@@ -2040,5 +2058,8 @@ tool in the Store, or over SSH with `woc-patch.sh` as above.
 `CARPLAY_BIN` (carplay 22.28.3, the SHA above), `CARPLAY_BINS` (other
 carplay builds, separated by `:`), `AAPD_BIN` (aapd 22.39.3),
 `AAPD_CONF` and `AAPD_BINS` (other aapd builds, separated by `:`).
-`TEST_ONLY=<part of a name>` runs only the `recovery_test.js` tests it
-names.
+`TEST_ONLY=<part of a name>` runs only the `recovery_test.js` and
+`recovery_watcher_test.js` tests it names. The tests that run the watcher as
+a process run the native one, built for the host (`WOC_WATCHER`);
+`recovery_watcher_test.js` runs each of its cases on both watchers and
+requires the same files, starts and log from each.

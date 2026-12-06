@@ -7,6 +7,7 @@
  * it writes to /var/opt: when, what of the files' lines, and how. */
 var assert = require('assert'), fs = require('fs'), path = require('path'), cp = require('child_process');
 var jk = require('../journal_keep.js');
+var keeper = require('./keeper.js');
 
 var tmp = require('./tmp.js').dir();
 function fresh(name) { var d = path.join(tmp, name); fs.mkdirSync(d); return d; }
@@ -419,7 +420,7 @@ var USEFUL = [
     fs.chmodSync(fake, 0o755);
     var env = Object.assign({}, process.env, { WOC_JOURNAL_DIR: dir, WOC_JOURNAL_KEPT: fresh('run-kept'), WOC_JOURNALCTL: fake,
         WOC_JOURNAL_FLUSH_MS: '50', WOC_JOURNAL_RESPAWN_MS: '100' });
-    function run() { return cp.spawn(process.execPath, [path.join(__dirname, '..', 'journal_keep.js')], { env: env, stdio: 'ignore' }); }
+    function run() { return keeper.spawn([], { env: env, stdio: 'ignore' }); }
     function all(d) {
         return fs.readdirSync(d || dir).filter(function (n) { return /^journal\.log/.test(n); }).sort().reverse()
             .map(function (f) {
@@ -451,7 +452,7 @@ var USEFUL = [
         '; exec sleep 30;; *) cat ' + backlogFile + ';; esac\n');
     fs.chmodSync(early, 0o755);
     var t = Date.now();
-    c = cp.spawn(process.execPath, [path.join(__dirname, '..', 'journal_keep.js')], { stdio: 'ignore',
+    c = keeper.spawn([], { stdio: 'ignore',
         env: Object.assign({}, process.env, { WOC_JOURNAL_DIR: edir, WOC_JOURNAL_KEPT: fresh('early-kept'), WOC_JOURNALCTL: early }) });
     await until('this boot so far', function () { return all(edir).length >= 3; });
     var backlogMs = Date.now() - t, file = path.join(edir, 'journal.log'), ino = fs.statSync(file).ino, first = fs.readFileSync(file);
@@ -594,7 +595,7 @@ var USEFUL = [
     fs.writeFileSync(path.join(lproc, 'boot_id'), '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\n');
     put(backlogFile, []);
     var outText = '';
-    c = cp.spawn(process.execPath, [path.join(__dirname, '..', 'journal_keep.js')], { stdio: ['ignore', 'pipe', 'ignore'],
+    c = keeper.spawn([], { stdio: ['ignore', 'pipe', 'ignore'],
         env: Object.assign({}, env, { WOC_JOURNAL_DIR: fresh('loadrun'), WOC_JOURNAL_LOAD_MS: '150', WOC_PROC: lproc,
             WOC_BOOT_ID: path.join(lproc, 'boot_id') }) });
     c.stdout.on('data', function (d) { outText += d; });
@@ -621,7 +622,7 @@ var USEFUL = [
     function keptFiles() { return fs.readdirSync(wkept).filter(function (n) { return n[0] !== '.'; }).sort(); }
     function keptText(n) { return fs.readFileSync(path.join(wkept, n), 'utf8'); }
     put(liveFile, [entry(9101, { MESSAGE: 'I waze-on-cluster: map back' })]);
-    c = cp.spawn(process.execPath, [path.join(__dirname, '..', 'journal_keep.js')], { env: wenv, stdio: 'ignore' });
+    c = keeper.spawn([], { env: wenv, stdio: 'ignore' });
     await delay(800);
     assert.deepStrictEqual(keptFiles(), [], 'routine lines: nothing written to /var/opt');
     await until('the failure kept', function () { return keptFiles().length === 1; });
@@ -640,12 +641,12 @@ var USEFUL = [
     assert(keptFiles().some(function (n) { return /-stop\.log$/.test(n); }), 'the stop writes what is new: ' + keptFiles());
     var before = keptFiles();
     /* the shutdown's write, as root runs it: only what is new */
-    var r0 = cp.spawnSync(process.execPath, [path.join(__dirname, '..', 'journal_keep.js'), 'keep', 'shutdown'], { env: wenv, encoding: 'utf8' });
+    var r0 = keeper.spawnSync(['keep', 'shutdown'], { env: wenv, encoding: 'utf8' });
     assert.strictEqual(r0.status, 0, r0.stderr);
     assert.strictEqual(r0.stdout.trim(), 'journal-keep: nothing new to keep');
     assert.deepStrictEqual(keptFiles(), before);
     new jk.Ring(wram).append([Buffer.from('2026-11-03T07:05:00.000000Z aapd.service aapd[9]: going down\n')]);
-    r0 = cp.spawnSync(process.execPath, [path.join(__dirname, '..', 'journal_keep.js'), 'keep', 'shutdown'], { env: wenv, encoding: 'utf8' });
+    r0 = keeper.spawnSync(['keep', 'shutdown'], { env: wenv, encoding: 'utf8' });
     assert(/^journal-keep: kept journal-\d{8}T\d{6}Z-shutdown\.log$/.test(r0.stdout.trim()), r0.stdout + r0.stderr);
     var sd = keptFiles().filter(function (n) { return /-shutdown\.log$/.test(n); })[0];
     assert.deepStrictEqual(keptText(sd).split('\n').slice(2), ['2026-11-03T07:05:00.000000Z aapd.service aapd[9]: going down', '']);

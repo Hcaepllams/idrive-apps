@@ -156,15 +156,22 @@
  * - Stalled fetches: a request the display accepted whose fetch never
  *   completed (Port::fetch_accepted) is, at kStartTimeoutMs, taken down and
  *   asked for again on the ladder as any no answer, and counted, as is any
- *   no answer that follows it. From the second in a row its scene is
- *   unpublished, so the next request publishes it fresh; every
- *   kReconnectAfter-th in a row of a wanted target (a load nothing wants
+ *   no answer that follows a counted one. So is a fetch the display fails
+ *   (Refusal::FetchFailed) outside the fresh and not-ready retries while no
+ *   renderer is subscribed to the scene and no other target holds a
+ *   fetch (other_fetched: a session that serves one works):
+ *   the KOMBI's renderer, gone from the participant session as the KOMBI
+ *   restarted, never joined again, and the KOMBI failed every fetch (seen
+ *   on the car; the cause is INFERRED). From the second in a
+ *   row its scene is unpublished, so the next request publishes it fresh;
+ *   every kReconnectAfter-th in a row of a wanted target (a load nothing wants
  *   never counts) the unit reconnects its RAMSES framework
  *   (on_renderer_stuck): a display in that state ignored
  *   every later fetch of the participant session until a new one. The
  *   count starts over when a fetch of the target completes (on_fetched),
  *   when it is shown, while nothing wants it and no preload layer loads
- *   it, and when the display service goes away. A reconnect, for this or for a target not rendered (below),
+ *   it (the reconnect count while nothing wants it), and when the display
+ *   service goes away. A reconnect, for this or for a target not rendered (below),
  *   goes at most once per kReconnectGapMs.
  * - Rendering: the display's renderer subscribes to a scene it is to draw,
  *   which the RAMSES client logs (ramses_console.h). A target the display
@@ -274,8 +281,8 @@
  *   fast re-map, full request or shown again by the display; released
  *   unwanted first, or Loading or Loaded (not on screen) unwanted: "INCIDENT
  *   target <name> not back: released after <ms> ms". A stalled fetch (above): "INCIDENT target <name> stalled: fetch
- *   accepted but never completed ..."; a reconnect: "INCIDENT target <name>
- *   reconnecting the RAMSES framework: <why>". The wording stays: log
+ *   accepted but never completed ..." (a failed one: "... stalled: fetch failed ..."); a reconnect:
+ *   "INCIDENT target <name> reconnecting the RAMSES framework: <why>". The wording stays: log
  *   exports grep for it.
  *
  * Everything here is host-testable: the display's placement service (Port)
@@ -608,6 +615,26 @@ public:
     /* True when the target is requested (Acquiring, Parked, Shown,
      * Lingering): its layers are staged and flushed. */
     bool requested(int target) const { return t_[target].requested; }
+    /* A layer or scene content wants the target (want()). */
+    bool wanted(int target) const { return t_[target].wanted; }
+    /* The display is fetching the target's scene: published for a request
+     * or a load (also while publishing it for one), not yet had. */
+    bool fetching(int target) const
+    {
+        const TargetState st = t_[target].status.state;
+        return preparing_ == target || st == TargetState::Acquiring || st == TargetState::Loading;
+    }
+    /* The display has the target's scene: Shown, Lingering, Parked, or
+     * Loaded with its fetch done. */
+    bool fetched(int target) const;
+    /* The target's last mapping event (our request of it, or the display's
+     * first showing after that, as on_availability logs it) or fetch of its
+     * scene for a preload; kNoMapping: none. */
+    int64_t mapping_ms(int target) const { return std::max(t_[target].mapped_ms, t_[target].load_ms); }
+    /* The display service came back less than kSettleMs ago, or the boot
+     * hold waits for the stock HMI's content (as of the last tick()): no
+     * target is asked for. */
+    bool settling() const { return settling_; }
     /* Its scene is fetched, or being fetched, with no map (Loading,
      * Loaded, or Waiting to be mapped): its layers are staged and flushed. */
     bool loaded(int target) const { return t_[target].loaded; }
@@ -661,6 +688,11 @@ public:
     /* The upload cap and ceiling for incident lines ("cap 5000 ceiling
      * 5500"). Unset: left out. */
     std::function<std::string()> budget_text;
+    /* The display service going away (up false) or coming back (true),
+     * called before anything of it is taken down, so the targets' requests
+     * and mapping events are still as they were (the loss guard,
+     * loss_guard.h). Unset: none. */
+    std::function<void(bool up, int64_t now_ms)> on_display;
     /* The display service went away and a target's loss was logged with
      * it as an INCIDENT ("display service gone"): called once per loss,
      * after those lines. A loss with nothing shown (the car switched off, a
@@ -690,6 +722,7 @@ private:
         /* The last mapping event (on_availability); kNoMapping: none since
          * the last request, or logged already. */
         int64_t mapped_ms = kNoMapping;
+        int64_t load_ms = kNoMapping;   /* the last load() */
         uint64_t mapped_seq = 0;     /* its order among all targets' mapping events */
         bool first_show = false;     /* requested and not shown since: its showing is a mapping event */
         bool scene = false;          /* published */
@@ -836,15 +869,18 @@ private:
      * and its renderer has unsubscribed, or neither is awaited any longer. */
     bool settled(int i, int64_t now_ms) const;
     bool subscribed(uint64_t scene_id) const;
+    /* Another target than i holds a fetch the display completed: the participant session works. */
+    bool other_fetched(int i) const;
     /* A missing subscription of t's scene would have been read (console_live_since, watch_ms). */
     bool watching(const Target &t, int64_t now_ms) const;
     int64_t gap(int i) const { return t_[i].fresh_retry ? kFreshRetryMs : kMinRequestGapMs; }
     /* Moves the rendering state on; a shown target not rendered is
      * released and asked for again. */
     void verify(int i, int64_t now_ms);
-    /* A request whose fetch the display accepted and never completed, or (!accepted) a no answer after one:
-     * counted, the scene unpublished from the second in a row, the framework reconnected every kReconnectAfter-th. */
-    void stalled_fetch(int i, bool accepted, int64_t now_ms);
+    /* A request whose fetch the display accepted and never completed, a no answer after a counted one, or a failed
+     * fetch of a scene no renderer is subscribed to (what, for the log): counted, the scene unpublished from the
+     * second in a row, the framework reconnected every kReconnectAfter-th. */
+    void stalled_fetch(int i, const std::string &what, int64_t now_ms);
     /* on_renderer_stuck, logged with why, unless the last was within kReconnectGapMs. */
     void reconnect(int i, const std::string &why, int64_t now_ms);
     /* The boot hold lasts (above); its end is logged once. */
@@ -943,6 +979,8 @@ private:
      * up has had the stock HMI's content mapped, and kBootHoldMs has not
      * passed. */
     bool boot_hold_ = false;
+    bool settling_ = false;   /* settling(), as of the last tick() */
+    int preparing_ = -1;      /* the target acquire() or load() publishes now */
     int64_t reconnect_ms_ = kNoMapping;   /* the last on_renderer_stuck */
     int64_t slot_poll_ms_ = 0;
     std::map<uint64_t, int64_t> released_;   /* scene id -> its release not yet followed by a request */

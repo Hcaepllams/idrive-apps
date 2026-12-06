@@ -287,6 +287,13 @@ default) and prints its path. The archive holds both tools' logs, the kept
 journal, patchd's CarPlay and DLT lines and the DLT capture's own log
 (`patchd-logs.json`), the status files, the patchers' state and the head
 unit's restart records.
+`kombi-net.txt` shows the head unit's link to the cluster (KOMBI), whose
+display service the map needs, as it was when the Logs page opened: a ping
+of the cluster, strongSwan's IPsec associations (`ipsec statusall`) and
+journal, the kernel's IPsec counters, the head unit's sockets to the
+cluster and vsomeipd's lines about services coming and going. Each command
+only reads and is stopped after 5 s; SPIs, long hex runs and hex dumps are
+left out. The cluster's fault codes are not read.
 `incidents.txt` lists the tools' `INCIDENT` lines (each time the map was
 lost), the boots and the time of the export, oldest first. Every file is
 scrubbed before it goes in: VINs, MAC addresses, IP addresses outside the
@@ -322,15 +329,15 @@ sources are left out.
 
 ### Processes
 
-Each Node process costs the head unit about 10 MB of RAM, so the tool runs
-as few as it safely can:
+Each Node process costs the head unit tens of MB of RAM, so the tool runs
+as few as it safely can, and native code where it can:
 
 | Service | Runs | As |
 |---|---|---|
 | `waze-on-cluster` | the render (C++) | `hmi_5000` |
 | `waze-on-cluster-patchd` | the patches and settings (`patchd.js`) and the DLT capture (`dlt_capture.js`) | root |
-| `waze-on-cluster-recovery` | boot recovery's watcher (`recovery.js`) | root |
-| `waze-on-cluster-journal` | the journal keeper (`journal_keep.js`), from 10 s after boot | dynamic user |
+| `waze-on-cluster-recovery` | boot recovery's watcher (`woc-recovery`, Rust; `recovery.js` for each start's boot decision) | root |
+| `waze-on-cluster-journal` | the journal keeper (`woc-journal`, Rust), from 10 s after boot | dynamic user |
 | `waze-on-cluster-logs`, `-logs-fw` | Save logs, only while the Logs page needs them | dynamic user, root |
 
 The DLT capture runs inside patchd: both run as root, and a failure of the

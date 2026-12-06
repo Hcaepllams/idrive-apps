@@ -200,7 +200,9 @@ Every client's layers on a target are drawn in that target's scene.
   at once.
 - **Stalled fetches** (iDrive 7). A fetch the KOMBI accepts and does not
   complete within 5 s, or a request after one that gets no answer, is asked
-  for again on the retry steps. From the second in a row the scene is published again, and every third in a row
+  for again on the retry steps. So is a fetch the KOMBI keeps failing while
+  it holds none of the service's other scenes, as after the KOMBI restarts
+  with the head unit. From the second in a row the scene is published again, and every third in a row
   the service reconnects to RAMSES, at most once a minute. Each is logged
   as an `INCIDENT` line.
 
@@ -392,6 +394,75 @@ holds its target until its whole rewrite goes.
   whose frames (or repeats) stop for `stall_ms` stops wanting its slot.
 - On SIGTERM every target is released.
 
+### Shader pacing
+
+On iDrive 7 the KOMBI's renderer runs under a watchdog that restarts the
+cluster and the HUD when one pass of its render loop takes 1.2 s. Uploads
+and scene changes are spread over its frames, but each app shader it has not
+had since its display service came up is compiled inside one pass, and
+compiled shaders stay until it restarts. Many new shaders at once (a theme
+of dozens of pieces, each with a shader of its own, or every scene mapped
+again after a restart) add up to one long pass. cluster-render therefore
+lets up to `shader_burst` (16) new shaders reach it at once, then one every
+`shader_pace_ms` (125 ms) across targets: an app with up to a burst of
+shaders of its own shows at once, and a layer or mesh part bringing one past
+that waits its turn (`a new shader waits its turn on the display`). A layer
+whose shaders the KOMBI already has goes at once. A new shader goes into a
+target's scene only while the KOMBI fetches it or has it; what goes in
+while it fetches counts against the burst until it has it, and if the fetch
+fails the layers that brought it wait their turn again for the next.
+When the display service goes away the scenes go too, and they are published
+again the same way. `shader_pace_ms = 0`: no pacing. Nothing is refused:
+pacing only spreads new shaders out. A single shader too costly to compile
+or draw is left to the loss guard, which counts a layer's paced arrival as
+its app's change.
+
+### Loss guard
+
+An app's layers too heavy for the KOMBI make it restart 1-3 s after they
+reach it (iDrive 7, seen on the car): the cluster and the HUD go dark, the
+display service (Dcsm2) goes away and comes back 8-60 s later, and the same
+layers are mapped again. The loss guard (`src/loss_guard.h`) keeps such an
+app off the display so the loop ends, while the other apps keep drawing:
+
+- **Suspects.** When the display service goes away, an app is a suspect
+  when, within `loss_guard_window_ms` (10 s) before it, a target it draws on
+  (a visible layer or a scene) was mapped (or fetched for a preload), or it
+  made a layer, asset, canvas or scene on a target asked for, or sent a
+  layer's first content. Every target is mapped again when the display
+  service comes back, so a loop always has suspects.
+- **Strikes.** The display service back within `loss_guard_ignition_ms` (2
+  min) is a strike against a lone suspect. With two or more suspects no one
+  is struck.
+- **One at a time.** After a loss with any suspect, the apps come back one
+  at a time: the first (fewest strikes, then the one connected first) keeps
+  its connection; every other app's connections close, so their layers leave
+  the scenes, and their reconnects are not answered until their turn. The
+  next app's turn comes once the one before has had its content on the
+  display (a visible layer or a scene shown, each target it wants shown, no
+  layer waiting for its first frame) longer than the window, or at the
+  latest after 30 s (20 s past the window when that is longer). A loss
+  meanwhile can strike only the app let in last, one let in before that
+  which made something within the window, or one whose turn ended before its
+  content was shown. Two of them in the window strike nobody; a second such
+  loss in a row strikes the one whose event came last before it (of two at
+  once, the one let in later), so the loop ends. A loss with no suspect (the
+  KOMBI restarting by itself) strikes nobody and leaves every app connected.
+- **Quarantine.** `loss_guard_strikes` (2) strikes within
+  `loss_guard_span_ms` (10 min) quarantine the app until the next ignition
+  cycle or service start: its connections close, and its reconnects get a
+  `quarantine` event with the reason in place of the hello, and nothing they
+  send reaches the display. One log line names the app and the timings;
+  `cluster-render status` lists strikes, quarantines and the apps waiting
+  their turn.
+- **Ignition cycle.** The display service away `loss_guard_ignition_ms` or
+  more, or the head unit asleep that long, forgets every strike, ends every
+  quarantine and lets every app back at once. What came before a sleep is
+  never a suspect.
+- Nothing is kept on disk. `loss_guard_window_ms = 0` or `loss_guard_strikes
+  = 0` turns the guard off. iDrive 8's DCSM never reports going away, so the
+  guard only acts on iDrive 7.
+
 ### Identity and packaging
 
 `hmi_5000` (the one uid allowed Dcsm2 and the RAMSES offers), participant
@@ -435,8 +506,8 @@ node release/tool_artifact.js native/cluster-render --out /tmp/kit   # runs make
 [`cluster-render.conf`](cluster-render.conf) lists every setting with its
 default: the generation (`auto`, `7` or `8`), the identity, the targets
 (slot, content class, scene id, size, linger; on iDrive 8 the `id8_` ones),
-the targets that take scene files, the guide hold, the upload budget and
-the tick. A unit's own settings go in
+the targets that take scene files, the guide hold, the upload budget,
+shader pacing, the loss guard and the tick. A unit's own settings go in
 `/var/opt/cluster-render/cluster-render.local.conf`, which updates keep;
 each key there replaces the shipped value, and `key += a,b` adds to a list.
 `-s key=value` on the command line overrides both. An error in the shipped

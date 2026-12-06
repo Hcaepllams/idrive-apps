@@ -30,8 +30,10 @@ var KERNEL = path.join(dir, 'journal-kernel'), DMESG = path.join(dir, 'dmesg-out
 fs.writeFileSync(path.join(bin, 'journalctl'), '#!/bin/sh\ncase " $* " in *" -k "*) cat ' + KERNEL + ' 2>/dev/null ;; esac\nexit 0\n', { mode: 0o755 });
 fs.writeFileSync(path.join(bin, 'dmesg'), '#!/bin/sh\ncat ' + DMESG + ' 2>/dev/null\n', { mode: 0o755 });
 
+/* the snapshot's network tools (kombi-net.txt) answer at once, never reaching
+ * the host's network; the kombi-net case below sets its own */
 var ENV = Object.assign({}, process.env, { PATH: bin + ':' + process.env.PATH, WOC_PROC_NET_DEV: DEV, WOC_WIFI_FILE: BAND,
-    WOC_PATCH_LOGS_SOCK: path.join(dir, 'none.sock') });
+    WOC_PATCH_LOGS_SOCK: path.join(dir, 'none.sock'), WOC_PING: 'true', WOC_STROKE: 'true', WOC_NETSTAT: 'true', WOC_JOURNALCTL: 'true' });
 
 function collect() {
     var out = path.join(dir, 'out-' + Date.now() + Math.random().toString(16).slice(2));
@@ -290,7 +292,7 @@ cp.execFileSync('rm', ['-rf', path.join(U, 'var/opt/public/sin/recmgr'), path.jo
 var snap3 = path.join(dir, 'snap3');
 fs.mkdirSync(snap3);
 cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'snapshot', snap3], { env: XENV });
-assert.deepStrictEqual(fs.readdirSync(snap3).sort(), ['aapd-crashes.txt', 'coding.txt', 'core-dumps.txt', 'restartInfo-crashhandler.xml']);
+assert.deepStrictEqual(fs.readdirSync(snap3).sort(), ['aapd-crashes.txt', 'coding.txt', 'core-dumps.txt', 'kombi-net.txt', 'restartInfo-crashhandler.xml']);
 assert(fs.readFileSync(path.join(snap3, 'core-dumps.txt'), 'utf8').indexOf('kerneldump') < 0);
 console.log('ok   a hung sqlite3 is killed at 2 s; what is absent is left out');
 
@@ -474,6 +476,81 @@ var lx = require(path.join(CUR, 'logs_extra.js'));
     var listing = cp.execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' }).trim().split('\n').map(function (l) { return l.replace(/^[^/]*\/?/, ''); }).filter(Boolean);
     assert.deepStrictEqual(listing, ['left-out.txt'], listing.join(' '));
     console.log('ok   a scrub out of time or missing: the archive holds only what was scrubbed, and says what is left out');
+})();
+
+/* kombi-net.txt in the root snapshot: the ping, strongSwan's associations
+ * and journal, the kernel's IPsec counters, the sockets to the cluster and
+ * vsomeipd's lines, from stand-ins that record their arguments; SPIs, long
+ * hex and hex dumps left out; a tool that hangs killed after its time; a
+ * missing tool said in every section; a long vsomeipd journal read. */
+(function () {
+    var nb = path.join(dir, 'bin-net'), args = path.join(dir, 'net-args');
+    fs.mkdirSync(nb);
+    function tool(name, body) {
+        var f = path.join(nb, name);
+        fs.writeFileSync(f, '#!/bin/sh\nprintf "' + name + ' %s\\n" "$*" >> ' + args + '\n' + body + '\n', { mode: 0o755 });
+        return f;
+    }
+    var NET = {
+        WOC_PING: tool('ping', 'echo "3 packets transmitted, 0 packets received, 100% packet loss"; exit 1'),
+        WOC_STROKE: tool('stroke', 'echo "kombi[3]: ESTABLISHED 4 minutes ago, SPIs: 1234567890abcdef_i* fedcba0987654321_r"\n' +
+            'echo "kombi{4}:  INSTALLED, TRANSPORT, reqid 1, AH SPIs: c2a7a4b2_i c6b9f9b1_o"\n' +
+            'echo "kombi{4}:   AES_CMAC_96, 812345 bytes_i (5021 pkts, 1s ago), 0 bytes_o, rekeying in 39 minutes"\n' +
+            'echo "   0: 1A 2B 3C 4D 5E 6F 70 81"\necho "key 0x00112233445566778899aabbccddeeff"'),
+        WOC_NETSTAT: tool('netstat', 'echo "tcp        0 194560 160.48.199.99:41022 160.48.199.96:32505 ESTABLISHED"\n' +
+            'echo "tcp        0      0 127.0.0.1:34724     127.0.0.1:4243      TIME_WAIT"'),
+        WOC_JOURNALCTL: tool('journalctl', 'case " $* " in *" -u vsomeipd "*) echo "Dec 03 vsomeipd[159]: ON_UNAVAILABLE(1234): [b05f.0001:1.0]"; ' +
+            'echo "Dec 03 vsomeipd[159]: unrelated line";; *) echo "Dec 03 charon[701]: CHILD_SA kombi{4} established with SPIs c2a7a4b2_i c6b9f9b1_o"; ' +
+            'echo "Dec 03 charon[701]: 04[IKE]    0: 9A 8B 7C 6D 5E 4F 30 21"; echo "Dec 03 charon[701]: received DELETE for AH CHILD_SA with SPI 0xd3b8a1f7";; esac'),
+        WOC_KOMBI_ADDR: '160.48.199.96'
+    };
+    mk('proc/net/xfrm_stat', 'XfrmInNoStates          \t7\nXfrmOutNoStates         \t0\n');
+    var nd = path.join(dir, 'net-snap');
+    fs.mkdirSync(nd);
+    cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'snapshot', nd], { env: Object.assign({}, XENV, NET) });
+    var k = fs.readFileSync(path.join(nd, 'kombi-net.txt'), 'utf8');
+    var called = fs.readFileSync(args, 'utf8').split('\n').filter(Boolean);
+    assert.deepStrictEqual(called, ['stroke statusall',
+        'journalctl -b -q -o short-precise --no-pager -n 60 -u strongswan -u ipseccontroller', 'netstat -tun',
+        'journalctl -b -q -o short-precise --no-pager -n 3000 -u vsomeipd', 'ping -c 2 -w 2 160.48.199.96'], called.join(' | '));
+    assert(/\n-- ping 160\.48\.199\.96 .*\n3 packets transmitted, 0 packets received.*\n\(exit 1\)\n?$/.test(k), k);
+    assert(/ESTABLISHED 4 minutes ago, SPIs: <spi> <spi>/.test(k) && /AH SPIs: <spi> <spi>/.test(k) && /812345 bytes_i/.test(k), k);
+    assert(/established with SPIs <spi> <spi>/.test(k) && /AH CHILD_SA with SPI <spi>/.test(k), k);
+    assert(/XfrmInNoStates +\t7/.test(k), k);
+    assert(/160\.48\.199\.96:32505 ESTABLISHED/.test(k) && k.indexOf('127.0.0.1:4243') < 0, k);
+    assert(/ON_UNAVAILABLE\(1234\): \[b05f\.0001:1\.0\]/.test(k) && k.indexOf('unrelated line') < 0, k);
+    ['c2a7a4b2', 'd3b8a1f7', '1234567890abcdef', '1A 2B 3C 4D', '9A 8B 7C 6D', '00112233445566778899'].forEach(function (x) {
+        assert(k.indexOf(x) < 0, 'kombi-net.txt holds ' + x);
+    });
+    /* a tool that hangs: killed after WOC_NET_MS, the rest still read */
+    fs.writeFileSync(NET.WOC_PING, '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
+    var hd = path.join(dir, 'net-snap-hang');
+    fs.mkdirSync(hd);
+    var t0 = Date.now();
+    cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'snapshot', hd], { env: Object.assign({}, XENV, NET, { WOC_NET_MS: '300' }) });
+    var kh = fs.readFileSync(path.join(hd, 'kombi-net.txt'), 'utf8');
+    assert(/\(killed after 300 ms\)/.test(kh) && /AH SPIs: <spi>/.test(kh) && Date.now() - t0 < 10000, kh);
+    /* no such tools: said so */
+    var nd2 = path.join(dir, 'net-snap-none');
+    fs.mkdirSync(nd2);
+    cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'snapshot', nd2], { env: Object.assign({}, XENV,
+        { WOC_PING: '/nonexistent/ping', WOC_STROKE: '/nonexistent/stroke', WOC_NETSTAT: '/nonexistent/netstat', WOC_JOURNALCTL: '/nonexistent/journalctl' }) });
+    var kn = fs.readFileSync(path.join(nd2, 'kombi-net.txt'), 'utf8');
+    ['ping', 'stroke', 'netstat', 'journalctl'].forEach(function (x) {
+        assert(kn.indexOf('(/nonexistent/' + x + ': ENOENT)') >= 0, x + ': ' + kn);
+    });
+    assert.strictEqual(kn.split('(/nonexistent/journalctl: ENOENT)').length, 3, kn);
+    /* vsomeipd's journal of 3000 long lines: its lines about services still found */
+    fs.writeFileSync(NET.WOC_JOURNALCTL, '#!/bin/sh\ncase " $* " in *" -u vsomeipd "*) i=0; pad=$(printf "%0200d" 0); ' +
+        'while [ $i -lt 3000 ]; do echo "Dec 03 vsomeipd[159]: line $i $pad"; i=$((i+1)); done; ' +
+        'echo "Dec 03 vsomeipd[159]: OFFER(1234): [b05f.0001:1.0]";; esac\n', { mode: 0o755 });
+    var bd = path.join(dir, 'net-snap-big');
+    fs.mkdirSync(bd);
+    cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'snapshot', bd], { env: Object.assign({}, XENV, NET) });
+    var kb = fs.readFileSync(path.join(bd, 'kombi-net.txt'), 'utf8');
+    assert(/OFFER\(1234\): \[b05f\.0001:1\.0\]/.test(kb) && kb.indexOf('ENOBUFS') < 0, kb.slice(-600));
+    console.log('ok   kombi-net.txt: ping, IPsec associations and journal, IPsec counters, sockets to the cluster, vsomeipd\'s lines; ' +
+        'fixed arguments, SPIs, keys and hex dumps left out, a hanging tool killed, a missing one said, a long journal read');
 })();
 
 try { fs.rmSync ? fs.rmSync(dir, { recursive: true, force: true }) : null; } catch (e) { /* left in tmp */ }

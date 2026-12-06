@@ -50,6 +50,7 @@
 var headUnit = require('./head_unit_env.js');   /* a HIGH head unit, coded KI_KOMBI_VARIANT 7, for every patcher and patchd this runs */
 var carplayProc = require('./carplay_proc.js');
 var earlier = require('./earlier_patcher.js');
+var watcher = require('./watcher.js');
 
 var fs = require('fs');
 var net = require('net');
@@ -983,7 +984,8 @@ async function main() {
     fs.unlinkSync(path.join(blocked, 'keep'));
     fs.rmdirSync(blocked);
     headUnitStart();
-    var watcherProc = cp.spawn(process.execPath, [path.join(__dirname, '..', 'recovery.js')], { env: Object.assign({}, ENV, { WOC_RECOVERY_TICK_MS: '100' }), stdio: 'ignore' });
+    var wc = watcher.command(Object.assign({}, ENV, { WOC_RECOVERY_TICK_MS: '100' }));
+    var watcherProc = cp.spawn(wc.file, wc.args, { env: wc.env, stdio: 'ignore' });
     /* Planned, and its count started afresh (the watcher resets it once the plan is written). */
     function replanned() {
         var x = rec(), c = null;
@@ -1021,7 +1023,8 @@ async function main() {
         JSON.stringify(toPlan.args) === JSON.stringify(['--panel', 'high']) && ro(),
         JSON.stringify([bootStep.stdout.slice(-600), toPlan]));
     runs(TGT);
-    var watcher2 = cp.spawn(process.execPath, [path.join(__dirname, '..', 'recovery.js')], { env: Object.assign({}, ENV, { WOC_RECOVERY_TICK_MS: '100' }), stdio: 'ignore' });
+    var wc2 = watcher.command(Object.assign({}, ENV, { WOC_RECOVERY_TICK_MS: '100' }));
+    var watcher2 = cp.spawn(wc2.file, wc2.args, { env: wc2.env, stdio: 'ignore' });
     for (var wt2 = Date.now(); Date.now() - wt2 < 20000 && !(replanned() && armed());) await new Promise(function (res) { setTimeout(res, 50); });
     watcher2.kill('SIGTERM');
     await new Promise(function (res) { if (watcher2.exitCode !== null || watcher2.signalCode !== null) res(); else watcher2.on('exit', res); });

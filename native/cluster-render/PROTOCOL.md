@@ -1131,6 +1131,7 @@ Every JSON message has `ev`.
 | `layer` | `ref`, `state`, `reason` | the layer's state changed |
 | `target` | `target`, `state`, `holder`, `reason`, `retry_in_ms`, `rendering`, `guide_disabled`, `disabled` | a target's state changed |
 | `budget` | `cap_kb_per_s`, `max_kb_per_s`, `floor_kb_per_s`, `reason` | the upload cap changed |
+| `quarantine` | `reason` | in place of the hello, to an app the [loss guard](README.md#loss-guard) keeps off the display until the next ignition cycle; nothing the client sends on that connection reaches the display. A client may stop sending until it reconnects |
 | `fps_cap` | `fps` (0: not held any more), `app` (the client whose layer holds it; empty with 0) | another client's `others_fps` holds this client's video layers to `fps` updates a second, at another rate, or no longer ([above](#bandwidth-for-a-layer)) |
 | `shm` | `ref`, `ok` (1: the layer's frames may go through its shared buffer), `reason` (why not, with 0) | the answer to `shm` |
 | `error` | `op`, `ref`, `reason`; `line` for an edit line; `target` for a `host`, and `into` for one with `into` | a message was refused, or an edit line changed nothing |
@@ -1140,8 +1141,8 @@ Every JSON message has `ev`.
 
 Layer states (a scene's too, [above](#scene-files)): `shown`; `waiting`
 (its target is not shown yet or is taken, an asset it samples is not
-written yet, or a scene file without `layers` 1 is on its target; `reason`
-says which);
+written yet, a new shader of it waits its turn on the display, or a scene
+file without `layers` 1 is on its target; `reason` says which);
 `suspended` (below an exclusive layer); `stalled` (no content yet: no frame,
 no part with geometry, an asset it samples without pixels; or a video's
 frames stopped); `hidden`; `error` (the renderer refused it). Target states:
@@ -1169,3 +1170,9 @@ that `reason`.
 
 A client that does not read its events (over 1 MiB waiting) is
 disconnected.
+
+After the display service went away right after an app's layers reached it,
+the service may close a client's connection and not answer its next hello
+for a while (up to about 30 s for each app ahead of it), so the apps come
+back one at a time ([loss guard](README.md#loss-guard)); a client reconnects
+and makes its layers again as after any disconnect.

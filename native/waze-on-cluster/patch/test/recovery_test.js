@@ -59,6 +59,7 @@ const recovery = require('../recovery.js');
 const record = require('../patch_record.js');
 const inmem = require('../inmem.js');
 const earlier = require('./earlier_patcher.js');
+const watcher = require('./watcher.js');
 const IP = inmem.paths('carplay');
 const { Recovery, THRESHOLD, RESTORE_BOUND_MS, BOOT_BOUND_MS } = recovery;
 
@@ -2737,7 +2738,8 @@ test('the units: before their service, never blocking it, timeouts covering the 
         assert.strictEqual(val('Before'), svc + '.service');
         assert(!/^(Requires|BindsTo|Requisite|RequiredBy)=/m.test(unit), svc + ' does not depend on it');
         assert.strictEqual(val('Type'), 'oneshot');
-        assert.strictEqual(val('ExecStart'), '-/usr/bin/node /var/opt/waze-on-cluster/current/recovery.js boot ' + svc);
+        assert.strictEqual(val('ExecStart'), '-/bin/sh -c \'d=/var/opt/waze-on-cluster/current; [ "$$("$$d/woc-recovery" --check boot 2>/dev/null)" = boot ] && exec "$$d/woc-recovery" boot ' + svc +
+            '; exec /usr/bin/node "$$d/recovery.js" boot ' + svc + '\'');
         assert(parseInt(val('TimeoutStartSec'), 10) * 1000 > recovery.BOOT_EXIT_MS + 5000, 'the step exits by its bound, inside the start timeout');
         assert(parseInt(val('TimeoutStopSec'), 10) * 1000 > recovery.BOOT_EXIT_MS, 'a stop mid-restore lets it finish');
     }
@@ -3101,11 +3103,9 @@ test('the watcher service stays up without a patch to watch, and stops on SIGTER
     fs.writeFileSync(path.join(w.dir, 'boot_id'), 'boot-idle\n');
     const calls = path.join(w.dir, 'calls'), sc = path.join(w.dir, 'sc');
     fs.writeFileSync(sc, '#!/bin/sh\necho "$*" >> "' + calls + '"\n', { mode: 0o755 });
-    const child = cp.spawn(process.execPath, [RECOVERY_PATH], {
-        env: Object.assign({}, process.env, { WOC_CARPLAY: w.T.carplay.target, WOC_AAPD: w.T.aapd.target, WOC_RECOVERY_STATE: w.T.carplay.state,
-            WOC_BOOT_ID: path.join(w.dir, 'boot_id'), WOC_SYSTEMCTL: sc, WOC_RECOVERY_TICK_MS: '50' }),
-        stdio: 'ignore',
-    });
+    const wc = watcher.command(Object.assign({}, process.env, { WOC_CARPLAY: w.T.carplay.target, WOC_AAPD: w.T.aapd.target, WOC_RECOVERY_STATE: w.T.carplay.state,
+        WOC_BOOT_ID: path.join(w.dir, 'boot_id'), WOC_SYSTEMCTL: sc, WOC_RECOVERY_TICK_MS: '50' }));
+    const child = cp.spawn(wc.file, wc.args, { env: wc.env, stdio: 'ignore' });
     try {
         let exit = null;
         const exited = new Promise((r) => child.on('exit', (code, signal) => { exit = { code, signal }; r(); }));

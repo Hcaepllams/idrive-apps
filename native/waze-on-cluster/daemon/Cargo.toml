@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Robert Nisipeanu
+# waze-on-cluster's native daemons (README.md "Processes"): boot recovery's
+# watcher (woc-recovery) and the journal keeper (woc-journal). Built static
+# (x86_64-unknown-linux-musl) for the head unit by `make target`; crates
+# pinned by Cargo.lock and fetched with --locked.
+[package]
+name = "woc-daemon"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+libc = "0.2"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

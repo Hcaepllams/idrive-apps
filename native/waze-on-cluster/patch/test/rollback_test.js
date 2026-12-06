@@ -131,6 +131,9 @@ function group(v) {
 var SITES_DECIDE = '0.14.3';
 /* The first release that reads a v 2 record (inmem.js readRecord). */
 var READS_V2 = '0.14.19';
+/* The first release that reads a v 3 record (inmem.js readRecord), whose
+ * preload library applies the plan's redirect (preload/wocpatch.c). */
+var READS_V3 = '0.14.20';
 /* The first release whose patchers use none of a known build's shipped
  * bytes at its sites to decide: the locator's checks alone (part 6b). */
 var LOCATOR_DECIDES = '0.14.7';
@@ -883,11 +886,14 @@ var AAPD_BIN = process.env.AAPD_BIN || '', AAPD_CONF = process.env.AAPD_CONF || 
             live && newKind !== 'null' && nRecH === 'stock' && nRecKind !== 'null' && /stock$/.test(nRmH) && nRmKind !== 'null' && nUp === 'planned',
             [live, newKind, rec, nRecH, nRecKind, nRmH, nRmKind, nUp].join(' | '));
         live = fresh(); var backKind = aKind(d), lUp = aActivate(d), lKind = aKind();
-        /* This version's record is v 3 (its plan redirects aapd.conf, which
-         * only this version's library applies): the release reads no patch
-         * there, so it arms nothing, and its activate plans its own. */
-        ok(v + ' over this version\'s Android Auto patch in memory: its record v 3, which it reads as no patch; its activate plans again over stock files, which this version reads as its patch',
-            live && (v === NEXT ? backKind !== 'null' : backKind === 'null') && lUp === 'planned' && lKind !== 'null', [live, backKind, lUp, lKind].join(' | '));
+        /* This version's record is v 3 (its plan redirects aapd.conf): a
+         * release before READS_V3, whose library applies no redirect, reads
+         * no patch there, so it arms nothing; a release from READS_V3 on
+         * reads it as its own. Either one's activate plans its own. */
+        var readsV3 = v === NEXT || cmp(v, READS_V3) >= 0;
+        ok(v + ' over this version\'s Android Auto patch in memory: its record v 3, which it reads ' + (readsV3 ? 'as its patch' : 'as no patch') +
+            '; its activate plans again over stock files, which this version reads as its patch',
+            live && (readsV3 ? backKind !== 'null' : backKind === 'null') && lUp === 'planned' && lKind !== 'null', [live, backKind, lUp, lKind].join(' | '));
         /* This version's plan for a build without the ready start's site
          * (its record v 3 too): the release reads no patch there, so its
          * boot recovery arms nothing and aapd runs as it ships; this version
@@ -900,6 +906,8 @@ var AAPD_BIN = process.env.AAPD_BIN || '', AAPD_CONF = process.env.AAPD_CONF || 
         var nrPlan = aPlan(), nrNew = aKind(), nrRel = aKind(d), nrV = null;
         try { nrV = JSON.parse(fs.readFileSync(path.join(SD, 'inmem-aapd.json'), 'utf8')).v; } catch (e) {}
         if (v === NEXT) ok(v + ' (this version) plans Android Auto for a build without the ready start, record v 3, and reads it', nrPlan === 'OK' && nrV === 3 && nrRel !== 'null', [nrPlan, nrV, nrRel].join(' | '));
+        else if (cmp(v, READS_V3) >= 0) ok(v + ' over this version\'s Android Auto plan of a build without the ready start: record v 3, which it and this version read',
+            nrPlan === 'OK' && nrV === 3 && nrNew !== 'null' && nrRel !== 'null', [nrPlan, nrV, nrNew, nrRel].join(' | '));
         else ok(v + ' over this version\'s Android Auto plan of a build without the ready start: record v 3, which it reads as no patch, so it arms nothing; this version reads it',
             nrPlan === 'OK' && nrV === 3 && nrNew !== 'null' && nrRel === 'null', [nrPlan, nrV, nrNew, nrRel].join(' | '));
         aClear(); aClearInmem();

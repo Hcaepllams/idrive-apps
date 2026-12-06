@@ -15,13 +15,18 @@ Before=carplay.service
 
 [Service]
 # Root, like patchd. It decides from small files (PATCH.md "Boot recovery"):
-# with nothing to do it exits in about the time Node takes to start; before
-# a patched carplay starts it records this boot. At the threshold, or when
+# with nothing to do it exits in milliseconds; before a patched carplay
+# starts it records this boot. At the threshold, or when
 # it cannot save that record, it remounts / read-write only to write the
 # verified original back, then read-only again, in a second or two.
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=-/usr/bin/node /var/opt/waze-on-cluster/current/recovery.js boot carplay
+# The step is native (woc-recovery boot carplay): it counts, arms, and at the
+# threshold turns the patch in memory off; a boot that needs more it hands
+# to recovery.js. Where current/ holds no woc-recovery that runs and knows
+# the step (--check boot; a rollback to an earlier release keeps this unit),
+# the unit runs recovery.js's own step.
+ExecStart=-/bin/sh -c 'd=/var/opt/waze-on-cluster/current; [ "$$("$$d/woc-recovery" --check boot 2>/dev/null)" = boot ] && exec "$$d/woc-recovery" boot carplay; exec /usr/bin/node "$$d/recovery.js" boot carplay'
 # The step exits by 66 s whatever hangs (recovery.js BOOT_EXIT_MS: up to
 # 10 s for the head unit's clock to be set, up to 10 s for the other boot
 # step's restore, RESTORE_BOUND_MS, then one try to put / back read-only),
