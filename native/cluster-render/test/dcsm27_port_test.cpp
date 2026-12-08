@@ -319,9 +319,10 @@ static std::string selection_path;
 
 struct MemoryRig {
     Wire wire;
+    int64_t now = 0;
     Dcsm27Port port;
 
-    explicit MemoryRig(const std::string &path = selection_path) : port(&wire, path)
+    explicit MemoryRig(const std::string &path = selection_path) : port(&wire, path, [this] { return now; })
     {
         port.on_availability(true, 0);
     }
@@ -330,11 +331,11 @@ struct MemoryRig {
     {
         TargetSpec t;
         t.content = t.scene_id = content;
-        t.slot = 43100301;
+        t.slot = content == kCentre ? 43100201 : 43100301;
         t.remember = remember;
         t.static_focus = static_focus;
         port.request(t);
-        port.dispatch(0);
+        port.dispatch(now);
         calls.clear();
         return t;
     }
@@ -524,6 +525,50 @@ static void newer_selection()
     ok("shutdown releases an outstanding request", calls_are("unfocus 43204002"));
 }
 
+static void opted_out_selection_cancels_restore()
+{
+    seed_selection();
+    MemoryRig r;
+    r.offer(kWidget);
+    r.offer(kOtherWidget, false);
+    r.size(kWidget, 4, 10);
+    r.port.on_show(kOtherWidget, 100);
+    r.port.dispatch(310);
+    ok("showing an opted-out widget cancels the restore and preserves the saved selection",
+       calls_are("") && saved() == kWidget);
+}
+
+static void late_offer_restores_selection()
+{
+    seed_selection();
+    MemoryRig r;
+    r.offer(kCentre, false);
+    r.size(kCentre, 4, 10);
+    r.now = 100;
+    r.offer(kWidget);
+    r.port.on_show(kCentre, 150);
+    r.port.dispatch(399);
+    ok("a late offer waits 300 ms from the offer", calls_are(""));
+    r.port.dispatch(400);
+    ok("a late offer restores the saved widget without its own layout report", calls_are("focus 43204001"));
+
+    WidgetMemory(selection_path).remember(0, kWidget);
+    MemoryRig no_layout;
+    no_layout.offer(kWidget);
+    no_layout.port.dispatch(300);
+    ok("an offer without a layout does not restore", calls_are(""));
+
+    MemoryRig blocked;
+    const TargetSpec popup = blocked.offer(kPopUp, false, true);
+    blocked.size(kPopUp, 4, 400);
+    blocked.now = 500;
+    blocked.offer(kWidget);
+    blocked.port.release(popup);
+    blocked.port.on_stop_accepted(popup.content, 700);
+    blocked.port.dispatch(800);
+    ok("a late offer during a pop-up does not queue a restore", calls_are("stop 43204003"));
+}
+
 static void cancel_clear()
 {
     seed_selection();
@@ -607,6 +652,29 @@ static void clear_selection()
     ok("a cleared widget is not restored on the next start", calls_are(""));
 }
 
+static void clear_requires_show_in_current_layout()
+{
+    seed_selection();
+    MemoryRig r;
+    r.offer(kWidget);
+    r.size(kWidget, 5, 10);
+    r.port.on_show(kWidget, 20);
+    r.port.on_hide(kWidget, 30);
+    r.size(kWidget, 4, 40);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 50);
+    r.port.on_hide(kWidget, 50);
+    r.port.dispatch(2050);
+    ok("initial NotFocused in a new layout preserves the saved selection", saved() == kWidget);
+
+    r.port.on_show(kWidget, 2100);
+    r.port.on_hide(kWidget, 2110);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 2120);
+    r.port.dispatch(4119);
+    ok("after show, a parked widget keeps its selection during the debounce", saved() == kWidget);
+    r.port.dispatch(4120);
+    ok("after show, a parked widget that stays NotFocused loses its saved selection", saved() == 0);
+}
+
 static void bounded_focus()
 {
     seed_selection();
@@ -657,9 +725,12 @@ int main()
     layout_reported_by_map();
     layout_after_last_stop();
     newer_selection();
+    opted_out_selection_cancels_restore();
+    late_offer_restores_selection();
     cancel_clear();
     static_focus();
     clear_selection();
+    clear_requires_show_in_current_layout();
     bounded_focus();
     unlink(selection_path.c_str());
     rmdir(dir);

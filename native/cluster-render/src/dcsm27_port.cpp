@@ -2,7 +2,7 @@
  * Copyright (C) 2026 IterioDev */
 #include "dcsm27_port.h"
 
-#include "log.h"
+#include "settings.h"
 
 namespace crs {
 
@@ -64,6 +64,9 @@ void Dcsm27Port::request(const TargetSpec &t)
         reset_layout_if_idle();
     } else if (remembering_ && t.static_focus) {
         cancel_widget_actions();
+    } else if (remembering_ && up_ && has_layout_ && !c.layout_seen && selection_is_parked(c)) {
+        c.restore_at = clock_() + kRestoreDelayMs;
+        c.layout_seen = true;
     }
 }
 
@@ -209,8 +212,10 @@ void Dcsm27Port::on_layout(uint64_t content, uint32_t layout, int64_t now_ms)
     const bool changed = !has_layout_ || layout_ != layout;
     if (changed) {
         cancel_widget_actions();
-        for (auto &kv : contents_)
+        for (auto &kv : contents_) {
             kv.second.layout_seen = false;
+            kv.second.shown_in_layout = false;
+        }
         layout_ = layout;
         has_layout_ = true;
         if (selected_before_layout_) {
@@ -248,12 +253,15 @@ void Dcsm27Port::on_show(uint64_t content, int64_t now_ms)
         return;
     log_info("dcsm: content %llu shown", u(content));
     c->phase = Phase::Shown;
-    if (remembering_ && up_ && c->spec.remember) {
+    c->shown_in_layout = true;
+    if (remembering_ && up_ && c->spec.slot == kWidgetCategory && !c->spec.static_focus) {
         cancel_widget_actions();
-        if (has_layout_)
-            memory_.remember(layout_, content);
-        else
-            selected_before_layout_ = content;
+        if (c->spec.remember) {
+            if (has_layout_)
+                memory_.remember(layout_, content);
+            else
+                selected_before_layout_ = content;
+        }
     }
     if (manager_)
         manager_->on_shown(c->spec.scene_id, now_ms);
@@ -280,7 +288,7 @@ void Dcsm27Port::on_release(uint64_t content, int64_t now_ms)
 void Dcsm27Port::park(Content &c, int64_t now_ms)
 {
     c.phase = Phase::Offered;
-    if (c.not_focused && !c.pending_clear_at)
+    if (c.shown_in_layout && c.not_focused && !c.pending_clear_at)
         c.pending_clear_at = now_ms + kClearDebounceMs;
     if (manager_)
         manager_->on_parked(c.spec.scene_id, now_ms);
@@ -342,7 +350,7 @@ void Dcsm27Port::on_focus_status(uint64_t content, WidgetFocusStatus status, int
         c->pending_clear_at = 0;
     } else if (!static_focus_active()) {
         c->not_focused = true;
-        if (c->phase == Phase::Offered && !c->pending_clear_at)
+        if (c->shown_in_layout && c->phase == Phase::Offered && !c->pending_clear_at)
             c->pending_clear_at = now_ms + kClearDebounceMs;
     }
 }

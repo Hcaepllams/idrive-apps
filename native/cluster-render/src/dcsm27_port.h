@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "graph.h"
+#include "log.h"
 #include "slots.h"
 #include "widget_memory.h"
 
@@ -74,8 +75,9 @@ enum class WidgetFocusStatus : unsigned { Unknown = 0, Focused = 1, NotFocused =
 
 class Dcsm27Port : public Port {
 public:
-    explicit Dcsm27Port(Dcsm27Wire *wire, const std::string &selection_path = "")
-        : wire_(wire), memory_(selection_path), remembering_(!selection_path.empty())
+    explicit Dcsm27Port(Dcsm27Wire *wire, const std::string &selection_path = "",
+                        const std::function<int64_t()> &clock = cld::now_ms)
+        : wire_(wire), memory_(selection_path), remembering_(!selection_path.empty()), clock_(clock)
     {}
     void set_manager(SlotManager *m) { manager_ = m; }
 
@@ -132,6 +134,7 @@ private:
         Phase phase = Phase::Offered;
         ContentArea area;   /* as last logged */
         bool layout_seen = false;
+        bool shown_in_layout = false;
         bool not_focused = false;
         int64_t restore_at = 0, pending_clear_at = 0;
     };
@@ -157,6 +160,7 @@ private:
     Dcsm27Wire *wire_;
     WidgetMemory memory_;
     bool remembering_;
+    std::function<int64_t()> clock_;
     bool has_layout_ = false;
     uint32_t layout_ = 0;
     uint64_t selected_before_layout_ = 0;
