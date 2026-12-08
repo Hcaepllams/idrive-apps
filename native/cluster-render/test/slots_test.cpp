@@ -9,7 +9,10 @@
  * no answer retry on the ladder; requests are spaced; the display service
  * going away takes every target down and its return maps the wanted ones
  * again after the settle time; two targets sharing a scene id are never up
- * together. With tables of one row per mapping, as the car reports them:
+ * together. A shown target whose slot lists a content not ours that is
+ * unmapped within kHiddenWindowMs of its failed fetch is unmapped and
+ * mapped again once the table reports it unmapped, once per failed fetch
+ * (Hidden slot). With tables of one row per mapping, as the car reports them:
  * the holder is the row shown; a parked target stays mapped with no
  * timeout until shown; a contending target parked behind the stock HMI's
  * content unmaps it as the HMI, 1.5 s apart four times, then 10 s, then
@@ -888,6 +891,82 @@ static void parked_then_shown()
     u.rows(kMapSlot, 2, {{kHmiMap, 1}, {kMapScene, 3}});
     ok("the table names it: parked behind stock", u.m.status(0).holder == Holder::Stock &&
                                                      u.m.status(0).reason == "parked behind stock");
+}
+
+/* Hidden slot: on the car after a head-unit boot, ours shown in 0x100 first,
+ * then the HMI's map fetch failed and the KOMBI unmapped it, which hid the
+ * slot (slots.h). Ours goes out and back in once, mapped again only after
+ * the table reports it unmapped; anything else leaves it alone. */
+static void hidden_slot()
+{
+    auto shown = [](Rig &r) {
+        r.m.want(0, true, true);
+        r.m.tick(r.now);
+        r.rows(kMapSlot, 2, {{kMapScene, 1}});
+        r.m.on_shown(kMapScene, r.now);
+        joined();
+    };
+    Rig r;
+    shown(r);
+    r.m.on_other_fetch_failed(kHmiMap, r.now);
+    r.now += 1130;
+    r.rows(kMapSlot, 2, {{kHmiMap, 3}, {kMapScene, 1}});
+    r.now += 2530;
+    r.m.on_other_unmapped(kHmiMap, r.now);
+    ok("the HMI's map unmapped 3.7 s after its fetch failed: ours unmapped, kept fetched",
+       calls_are("unmap map") && r.state(0) == TargetState::Loaded);
+    r.run(900);
+    ok("not mapped again before a table reports it unmapped", joined().find("remap") == std::string::npos);
+    r.rows(kMapSlot, 2, {{kHmiMap, 0}, {kMapScene, 3}});
+    r.run(1200);
+    ok("nor while a table reports it invisible (map status 3)", joined().find("remap") == std::string::npos);
+    r.rows(kMapSlot, 2, {{kHmiMap, 0}, {kMapScene, 0}});
+    r.run(1200);
+    ok("reported unmapped: mapped again, no fetch, no release",
+       calls_are("remap map") && r.state(0) == TargetState::Acquiring);
+    r.rows(kMapSlot, 2, {{kHmiMap, 0}, {kMapScene, 1}});
+    r.m.on_shown(kMapScene, r.now);
+    r.m.on_other_unmapped(kHmiMap, r.now);
+    ok("shown again; the same failed fetch makes no second reshow",
+       r.state(0) == TargetState::Shown && joined().find("unmap") == std::string::npos);
+
+    Rig u;
+    shown(u);
+    u.rows(kMapSlot, 2, {{kHmiMap, 3}, {kMapScene, 1}});
+    u.m.on_other_unmapped(kHmiMap, u.now);
+    ok("the HMI's parked map unmapped with no failed fetch: ours left alone",
+       calls_are("") && u.state(0) == TargetState::Shown);
+    u.m.on_other_fetch_failed(kHmiMap, u.now);
+    u.now += SlotManager::kHiddenWindowMs + 1;
+    u.m.on_other_unmapped(kHmiMap, u.now);
+    ok("unmapped longer than kHiddenWindowMs after its failed fetch: ours left alone",
+       calls_are("") && u.state(0) == TargetState::Shown);
+    u.m.on_other_fetch_failed(kStockMap, u.now);
+    u.m.on_other_unmapped(kStockMap, u.now);
+    ok("a content our slot does not list: ours left alone", calls_are("") && u.state(0) == TargetState::Shown);
+    u.m.on_other_fetch_failed(kHmiMap, u.now);
+    u.m.on_other_fetched(kHmiMap);
+    u.m.on_other_unmapped(kHmiMap, u.now);
+    ok("fetched after its failed fetch, then unmapped: ours left alone",
+       calls_are("") && u.state(0) == TargetState::Shown);
+
+    Rig d;
+    shown(d);
+    d.m.on_other_fetch_failed(kHmiMap, d.now);
+    d.rows(kMapSlot, 2, {{kHmiMap, 3}, {kMapScene, 1}});
+    d.m.on_other_unmapped(kHmiMap, d.now);
+    joined();
+    d.run(SlotManager::kNotMappedMs + 100);
+    ok("no table reports it unmapped within kNotMappedMs: released, asked for in full",
+       joined().find("release map") != std::string::npos && d.state(0) != TargetState::Loaded);
+
+    Rig p;
+    park(p, true);
+    joined();
+    p.m.on_other_fetch_failed(kHmiMap, p.now);
+    p.m.on_other_unmapped(kHmiMap, p.now);
+    ok("ours parked, not shown: no reshow", joined().find("unmap") == std::string::npos &&
+                                              p.state(0) == TargetState::Parked);
 }
 
 static void take_over()
@@ -5067,6 +5146,7 @@ int main()
     slot_comes_back();
     multi_row_holder();
     parked_then_shown();
+    hidden_slot();
     take_over();
     lock_then_take_overs();
     brief_shows_back_off();

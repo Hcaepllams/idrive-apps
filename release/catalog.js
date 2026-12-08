@@ -77,6 +77,9 @@ function parse(text) {
             Object.keys(req).some((k) => !ID.test(k) || k === c.id || !SEMVER.test(req[k]))) {
             throw new Error(`catalog entry ${c.id}: build must be "unit" (an app), requires must map ids to x.y.z`);
         }
+        if (c.highest !== undefined && !(SEMVER.test(c.highest) && compareVersions(c.highest, c.version) >= 0)) {
+            throw new Error(`catalog entry ${c.id}: highest must be x.y.z, at least its version`);
+        }
         if (seen.has(c.id)) {
             throw new Error(`catalog lists ${c.id} twice`);
         }

@@ -145,6 +145,11 @@ const targets = {
         listedUrl(entry) {
             return entry.artifact.url;
         },
+        /* The artifacts in the folder, as releases { tag: <id>@<version>, draft: false }. */
+        releases() {
+            return (fs.existsSync(WHERE) ? fs.readdirSync(WHERE) : []).map((n) => (/^(.+@\d+\.\d+\.\d+)\.tgz$/.exec(n) || [])[1])
+                .filter(Boolean).map((tag) => ({ tag, draft: false }));
+        },
         uploadArtifact(entry, file) {
             fs.mkdirSync(WHERE, { recursive: true });
             fs.copyFileSync(file, path.join(WHERE, entry.artifact.name));
@@ -174,6 +179,16 @@ const targets = {
                 throw new Error(`cannot read the published catalog from ${WHERE}: ${String(e.stderr).trim()}`);
             } finally {
                 fs.rmSync(dir, { recursive: true, force: true });
+            }
+        },
+        /* Every release of the repository, { tag, draft }: drafts too (a
+         * release whose tag was deleted is one). */
+        releases() {
+            try {
+                return gh(['api', '--paginate', `repos/${WHERE}/releases?per_page=100`, '--jq', '.[] | "\\(.tag_name) \\(.draft)"'])
+                    .split('\n').filter(Boolean).map((l) => ({ tag: l.split(' ')[0], draft: l.split(' ')[1] === 'true' }));
+            } catch (e) {
+                throw new Error(`cannot list the releases of ${WHERE}: ${String(e.stderr || e.message).trim()}`);
             }
         },
         /* A published entry's artifact url as this repository lists it
@@ -242,6 +257,7 @@ module.exports = {
     published,
     preflight: (dryRun) => chosen().preflight(dryRun),
     listedUrl: (entry) => chosen().listedUrl(entry),
+    releases: () => chosen().releases(),
     uploadArtifact: (entry, file) => chosen().uploadArtifact(entry, file),
     uploadCatalogAsset: (file) => chosen().uploadCatalogAsset(file),
     uploadCatalog: (catalogFile) => chosen().uploadCatalog(catalogFile)

@@ -209,6 +209,22 @@
  *   slots; a wait on the ladder carries over. A hold the display refuses
  *   for its slot (Refusal::NoSlot) is not asked for again until the service
  *   restarts.
+ * - Hidden slot: the iDrive 7 KOMBI shows an offscreen-buffer slot (the
+ *   map's 0x100) through a node of its own scene that it sets visible
+ *   whenever a content is mapped there, and invisible whenever a content
+ *   it remembers in that slot reports unmapped, even while ours stays
+ *   mapped and shown: a map of the stock HMI's content whose fetch failed
+ *   ends in such an unmap, and the slot shows black from then on while the
+ *   slot table still reports ours in the foreground (VERIFIED in the KOMBI
+ *   firmware; seen on the car after a head-unit boot, when the HMI maps its
+ *   navigation content before that scene is published). So when a content
+ *   not ours is reported unmapped within kHiddenWindowMs of its failed
+ *   fetch, with no completed fetch of it since, a shown take-over target
+ *   (the map) whose slot lists it is unmapped, kept fetched, and mapped
+ *   again once its row is reported unmapped (reshow()): the KOMBI sets the
+ *   node visible again with that map. One failed fetch makes one reshow at
+ *   most. A guide hold following the map is released meanwhile and taken
+ *   up again once the map is shown.
  * - Alternate slot: a target with TargetSpec::alt_slot (the HUD with
  *   hud_slot = auto, holds.h) moves there for the rest of the process, at
  *   alt_width x alt_height and giving way to alt_yield_slots, once the slot
@@ -488,6 +504,9 @@ public:
      * waits for its map status, the port asking again meanwhile, and a
      * target the slot table reports unmapped waits to be mapped again. */
     static const int64_t kNotMappedMs = 3000;
+    /* A failed fetch this recent makes the content's unmap hide the slot
+     * (Hidden slot). */
+    static const int64_t kHiddenWindowMs = 60000;
     /* How often the slot manager wakes for a request the display accepted
      * (Port::remind). */
     static const int64_t kRemindMs = 250;
@@ -595,6 +614,11 @@ public:
     void on_parked(uint64_t scene_id, int64_t now_ms);
     void on_refused(uint64_t scene_id, Refusal r, const std::string &why, int64_t now_ms);
     void on_lost(uint64_t scene_id, const std::string &why, int64_t now_ms);
+    /* Another content's fetch failed or completed, or it was unmapped
+     * (iDrive 7, Hidden slot above). */
+    void on_other_fetch_failed(uint64_t content, int64_t now_ms);
+    void on_other_fetched(uint64_t content) { failed_fetch_.erase(content); }
+    void on_other_unmapped(uint64_t content, int64_t now_ms);
     void on_slots(const std::vector<SlotInfo> &slots, int64_t now_ms);
     /* The display may drop what it keeps (heartbeat replies stopped): every
      * kept target released (Kept through a lock), every loaded one released
@@ -816,6 +840,11 @@ private:
          * mapped_ms (-1: not reported mapped). */
         bool unmapping = false;
         int64_t still_mapped_ms = -1;
+        /* Unmapped by reshow(): mapped again once its row is reported
+         * unmapped (map status 0, unmapping false), never before; released
+         * and asked for in full when no report says so within
+         * kNotMappedMs. */
+        bool reshow = false;
         /* Alternate slot (above): the reports that move it since then (-1:
          * not now). */
         int64_t alt_since_ms = -1;
@@ -847,6 +876,10 @@ private:
     /* A mapped target nothing wants unmapped, its fetch kept: Loaded. False,
      * nothing done: the port has lost the fetch. */
     bool unmap(int i, int64_t now_ms);
+    /* A shown target out of its slot and back in (Hidden slot). */
+    void reshow(int i, uint64_t other, int64_t now_ms);
+    /* Unmapped by the port, its scene kept fetched: Loaded. */
+    void to_loaded(int i, int64_t now_ms);
     /* A Loading, Loaded or Waiting loaded target's tick. */
     void tick_loaded(int i, int64_t now_ms, bool *poll_slots);
     /* Loaded targets not wanted that hold target i's scene id are released
@@ -973,6 +1006,8 @@ private:
     /* Per slot: when its latest report had it disabled (locked by the
      * display); -1: that report had it enabled. */
     std::map<uint64_t, int64_t> disabled_;
+    /* Contents not ours whose fetch failed: when (Hidden slot). */
+    std::map<uint64_t, int64_t> failed_fetch_;
     uint64_t slots_seq_ = 0;   /* table reports so far */
     int64_t available_since_ms_ = -1;
     /* The boot hold lasts: no table report since the display service came

@@ -312,8 +312,13 @@ void Dcsm2Port::on_fetch_status(uint64_t scene, uint32_t status, int64_t now_ms)
             unfetched_.erase(un);   /* a later fetch: any earlier REMOVED has come */
     }
     auto it = contents_.find(scene);
-    if (it == contents_.end())
+    if (it == contents_.end()) {
+        if (status == dcsm::E_FETCH_STATUS_FAILED && manager_)
+            manager_->on_other_fetch_failed(scene, now_ms);
+        else if (status == dcsm::E_FETCH_STATUS_FETCHED && manager_)
+            manager_->on_other_fetched(scene);
         return;
+    }
     Content &c = it->second;
     switch (status) {
     case dcsm::E_FETCH_STATUS_FETCHING:
@@ -372,8 +377,11 @@ void Dcsm2Port::on_map_status(uint64_t scene, uint32_t initial, uint32_t final_,
     status_gen_++;
     log_info("dcsm: content 0x%llx map status %u -> %u", (unsigned long long)scene, initial, final_);
     auto it = contents_.find(scene);
-    if (it == contents_.end())
+    if (it == contents_.end()) {
+        if (final_ == dcsm::E_MAP_STATUS_UNMAPPED && manager_)
+            manager_->on_other_unmapped(scene, now_ms);
         return;
+    }
     Content &c = it->second;
     const bool showing = final_ == dcsm::E_MAP_STATUS_MAPPED_FOREGROUND || final_ == dcsm::E_MAP_STATUS_MAPPED_BACKGROUND;
     if (showing && (c.phase == Phase::Mapping || c.phase == Phase::Parked)) {

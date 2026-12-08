@@ -667,11 +667,46 @@ void SlotManager::take_down(int i, int64_t now_ms)
     }
     t.requested = false;
     t.kept = t.remap = t.lock_takeover = t.lock_hold = false;
-    t.loaded = t.from_load = t.load_done = t.unmapping = false;
+    t.loaded = t.from_load = t.load_done = t.unmapping = t.reshow = false;
     t.still_mapped_ms = -1;
     t.unmapped_ms = -1;
     t.status.rendering = Rendering::None;
     status_gen_++;
+}
+
+void SlotManager::on_other_fetch_failed(uint64_t content, int64_t now_ms)
+{
+    for (auto it = failed_fetch_.begin(); it != failed_fetch_.end();)
+        it = now_ms - it->second > kHiddenWindowMs ? failed_fetch_.erase(it) : std::next(it);
+    failed_fetch_[content] = now_ms;
+}
+
+void SlotManager::on_other_unmapped(uint64_t content, int64_t now_ms)
+{
+    auto f = failed_fetch_.find(content);
+    if (f == failed_fetch_.end())
+        return;
+    const int64_t after = now_ms - f->second;
+    failed_fetch_.erase(f);
+    if (after > kHiddenWindowMs)
+        return;
+    bool listed = false;
+    for (size_t i = 0; i < specs_.size(); i++) {
+        auto rows = slots_.find(specs_[i].slot);
+        if (rows == slots_.end())
+            continue;
+        bool in_slot = false;
+        for (const SlotInfo &s : rows->second)
+            in_slot = in_slot || s.content == content;
+        if (!in_slot || !specs_[i].take_over_stock || !specs_[i].follows.empty() ||
+            t_[i].status.state != TargetState::Shown)
+            continue;
+        listed = true;
+        reshow((int)i, content, now_ms);
+    }
+    if (!listed)
+        log_info("display: 0x%llx unmapped %lld ms after its fetch failed; no shown target's slot lists it",
+                 (unsigned long long)content, (long long)after);
 }
 
 void SlotManager::drop_scene(int i)
@@ -876,6 +911,29 @@ bool SlotManager::unmap(int i, int64_t now_ms)
         return false;
     log_info("target %s: not wanted: scene 0x%llx unmapped, kept fetched while a layer has preload 1",
              spec.name.c_str(), (unsigned long long)spec.scene_id);
+    to_loaded(i, now_ms);
+    return true;
+}
+
+void SlotManager::reshow(int i, uint64_t other, int64_t now_ms)
+{
+    Target &t = t_[i];
+    const TargetSpec &spec = specs_[i];
+    if (!spec.take_over_stock || !spec.follows.empty() || !t.requested || t.status.state != TargetState::Shown ||
+        !port_->unmap(spec))
+        return;
+    log_warn("INCIDENT target %s hidden: the display unmapped 0x%llx after its fetch failed, which hides slot 0x%llx "
+             "on the KOMBI; unmapping scene 0x%llx, kept fetched, and mapping it again once the slot table reports "
+             "it unmapped; slot %s",
+             spec.name.c_str(), (unsigned long long)other, (unsigned long long)spec.slot,
+             (unsigned long long)spec.scene_id, rows_text(spec.slot).c_str());
+    to_loaded(i, now_ms);
+    t.reshow = true;
+}
+
+void SlotManager::to_loaded(int i, int64_t now_ms)
+{
+    Target &t = t_[i];
     t.requested = false;
     t.loaded = t.load_done = t.unmapping = true;
     t.still_mapped_ms = -1;
@@ -888,7 +946,6 @@ bool SlotManager::unmap(int i, int64_t now_ms)
     t.takeovers = 0;
     t.takeover_ms = t.takeover_sent_ms + kTakeOverMs[0];
     set(i, TargetState::Loaded, Holder::None, "", now_ms);
-    return true;
 }
 
 void SlotManager::tick_loaded(int i, int64_t now_ms, bool *poll_slots)
@@ -937,6 +994,19 @@ void SlotManager::tick_loaded(int i, int64_t now_ms, bool *poll_slots)
             set(i, TargetState::Loaded, Holder::None, "", now_ms);
         else if (now_ms - t.since_ms >= kLadderResetMs)
             t.ladder = 0;
+        return;
+    }
+    if (t.reshow && t.unmapping) {
+        if (now_ms - t.since_ms < kNotMappedMs) {
+            *poll_slots = true;
+            return;
+        }
+        log_warn("target %s: unmapped to show it again, and no slot table has reported scene 0x%llx unmapped in "
+                 "%lld ms; releasing it and asking for it in full; slot 0x%llx %s",
+                 spec.name.c_str(), (unsigned long long)spec.scene_id, (long long)(now_ms - t.since_ms),
+                 (unsigned long long)spec.slot, rows_text(spec.slot).c_str());
+        take_down(i, now_ms);
+        set(i, TargetState::Waiting, Holder::None, "hidden, not unmapped", now_ms, now_ms);
         return;
     }
     if (now_ms - t.last_request_ms < kMinRequestGapMs)
@@ -996,14 +1066,17 @@ void SlotManager::remap(int i, int64_t now_ms)
         set(i, TargetState::Waiting, Holder::None, loaded ? "loaded scene dropped" : "slot free again", now_ms, now_ms);
         return;
     }
-    if (loaded)
+    if (t.reshow)
+        log_info("target %s: scene 0x%llx reported unmapped: mapping it again, no fetch", spec.name.c_str(),
+                 (unsigned long long)spec.scene_id);
+    else if (loaded)
         log_info("target %s: wanted: mapping its loaded scene 0x%llx, no fetch, %lld ms after the fetch",
                  spec.name.c_str(), (unsigned long long)spec.scene_id, (long long)(now_ms - t.last_request_ms));
     else
         log_info("target %s: slot 0x%llx back after %lld ms locked: mapping its kept scene 0x%llx again, no fetch",
                  spec.name.c_str(), (unsigned long long)spec.slot, (long long)(now_ms - t.kept_ms),
                  (unsigned long long)spec.scene_id);
-    t.kept = t.loaded = t.load_done = t.unmapping = false;
+    t.kept = t.loaded = t.load_done = t.unmapping = t.reshow = false;
     t.still_mapped_ms = -1;
     t.from_load = loaded;
     t.requested = true;
@@ -1098,7 +1171,7 @@ void SlotManager::on_availability(bool up, int64_t now_ms)
         t_[i].requested = false;
         t_[i].no_fetch = 0;
         t_[i].kept = t_[i].remap = t_[i].lock_takeover = t_[i].lock_hold = false;
-        t_[i].loaded = t_[i].from_load = t_[i].load_done = t_[i].unmapping = false;
+        t_[i].loaded = t_[i].from_load = t_[i].load_done = t_[i].unmapping = t_[i].reshow = false;
         t_[i].still_mapped_ms = -1;
         t_[i].stuck = 0;
         t_[i].status.rendering = Rendering::None;
@@ -1608,7 +1681,8 @@ void SlotManager::on_slots(const std::vector<SlotInfo> &slots, int64_t now_ms)
             continue;
         bool mapped = false;
         for (const SlotInfo &r : slots_[specs_[i].slot])
-            mapped = mapped || (r.content == specs_[i].scene_id && (r.map_status == 1 || r.map_status == 2));
+            mapped = mapped || (r.content == specs_[i].scene_id &&
+                                (r.map_status == 1 || r.map_status == 2 || (t.reshow && r.map_status == 3)));
         if (!mapped) {
             t.unmapping = false;
             t.still_mapped_ms = -1;

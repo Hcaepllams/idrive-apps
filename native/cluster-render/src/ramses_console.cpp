@@ -406,6 +406,16 @@ void RamsesConsole::feed(const char *s, size_t n, int64_t now_ms)
             client_off_ = false;
         }
         ramses_ms_ = now_ms;
+        if (periodic_since_ms_ < 0 || now_ms - periodic_since_ms_ >= kPeriodicEveryMs)
+            periodic_since_ms_ = now_ms;
+        if (now_ms - periodic_since_ms_ < kPeriodicBurstMs) {
+            raw_.push_back(strip_colours(s, n));
+            if (wake_[1] >= 0) {
+                const char c = 0;
+                const ssize_t w = write(wake_[1], &c, 1);
+                (void)w;
+            }
+        }
         return;
     }
     const std::string line = strip_colours(s, n);
@@ -437,30 +447,24 @@ void RamsesConsole::feed(const char *s, size_t n, int64_t now_ms)
             live_since_ = now_ms;
         client_off_ = off;
     }
-    bool raw = interesting_with_tokens(line, scene_tokens_);
-    if (context != "ramses.Periodic" && first_ < kFirstLines) {
-        first_++;
-        raw = true;
-    }
-    if (!event && !raw)
-        return;
+    const bool ours = interesting_with_tokens(line, scene_tokens_);
     if (event) {
         e.ms = now_ms;
         events_.push_back(e);
     }
+    if (raw_since_ms_ < 0 || now_ms - raw_since_ms_ >= 60000) {
+        raw_since_ms_ = now_ms;
+        raw_minute_ = 0;
+        other_minute_ = 0;
+    }
+    unsigned &minute = ours ? raw_minute_ : other_minute_;
     bool kept = false;
-    if (raw) {
-        if (raw_since_ms_ < 0 || now_ms - raw_since_ms_ >= 60000) {
-            raw_since_ms_ = now_ms;
-            raw_minute_ = 0;
-        }
-        if (raw_minute_ < kRawPerMinute) {
-            raw_minute_++;
-            raw_.push_back(line);
-            kept = true;
-        } else {
-            raw_dropped_++;   /* told with the next line kept or event */
-        }
+    if (minute < (ours ? kRawPerMinute : kOtherPerMinute)) {
+        minute++;
+        raw_.push_back(line);
+        kept = true;
+    } else {
+        raw_dropped_++;   /* told with the next line kept or event */
     }
     if ((event || kept) && wake_[1] >= 0) {
         const char c = 0;

@@ -328,16 +328,15 @@ void draw_icon(Canvas *c, const Maneuver &m, int ox, int oy, int size)
     }
 }
 
-/* runs of f with the pen at x, the baseline at y */
-void draw_line(Canvas *c, const CardFont &f, const std::vector<CardRun> &runs, int x, int y, uint8_t r, uint8_t g,
-               uint8_t b)
+/* runs with the pen at x, the baseline at y */
+void draw_line(Canvas *c, const std::vector<CardRun> &runs, int x, int y, uint8_t r, uint8_t g, uint8_t b)
 {
     for (const CardRun &run : runs) {
         const CardGlyph &gl = *run.g;
-        const int gx = x + (run.x16 + 8) / 16 + gl.x, gy = y + gl.y;
+        const int gx = x + (run.x16 + 8) / 16 + gl.x, gy = y + run.dy + gl.y;
         for (int py = 0; py < gl.h; py++)
             for (int px = 0; px < gl.w; px++) {
-                const uint8_t a = card_glyph_px(f, gl, px, py);
+                const uint8_t a = card_glyph_px(*run.f, gl, px, py);
                 if (a)
                     c->blend(gx + px, gy + py, r, g, b, a / 255.0f);
             }
@@ -425,17 +424,17 @@ void render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compac
         }
         const int room_end = arrival.empty() ? text_end : seg_x - 2 * gap;
         const std::vector<CardRun> dist = card_line(df, m.distance, room_end - tx, &dw);
-        draw_line(&c, df, dist, tx, base, 255, 255, 255);
+        draw_line(&c, dist, tx, base, 255, 255, 255);
         const int rx = dist.empty() ? tx : tx + dw + gap;
         if (arrival.empty() || room_end - rx >= 16) {   /* room for a letter and the ellipsis */
             const std::vector<CardRun> road = card_line(rf, m.road, room_end - rx, nullptr);
-            draw_line(&c, rf, road, rx, base, 200, 208, 220);
+            draw_line(&c, road, rx, base, 200, 208, 220);
         }
         if (!arrival.empty()) {
             divider(seg_x - gap, 7, 28);
-            draw_line(&c, df, arrival, seg_x, base, 255, 255, 255);
+            draw_line(&c, arrival, seg_x, base, 255, 255, 255);
             if (!left.empty())
-                draw_line(&c, rf, left, text_end - left_w, base, 176, 182, 190);
+                draw_line(&c, left, text_end - left_w, base, 176, 182, 190);
         }
         return;
     }
@@ -448,14 +447,14 @@ void render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compac
     const std::vector<CardRun> road = card_line(rf, m.road, room_end - tx, nullptr);
     const int base = road.empty() ? 37 : 27;
     const std::vector<CardRun> dist = card_line(df, m.distance, room_end - tx, nullptr);
-    draw_line(&c, df, dist, tx, base, 255, 255, 255);
+    draw_line(&c, dist, tx, base, 255, 255, 255);
     if (!road.empty())
-        draw_line(&c, rf, road, tx, 48, 200, 208, 220);
+        draw_line(&c, road, tx, 48, 200, 208, 220);
     if (!arrival.empty()) {
         divider(div_x, 10, (int)kTurnCardH - 10);
-        draw_line(&c, df, arrival, text_end - arrival_w, left.empty() ? 37 : 27, 255, 255, 255);
+        draw_line(&c, arrival, text_end - arrival_w, left.empty() ? 37 : 27, 255, 255, 255);
         if (!left.empty())
-            draw_line(&c, rf, left, text_end - left_w, 48, 176, 182, 190);
+            draw_line(&c, left, text_end - left_w, 48, 176, 182, 190);
     }
 }
 

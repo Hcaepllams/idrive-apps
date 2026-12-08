@@ -2597,17 +2597,30 @@ test('the real boot step waits for a cluster coding not published yet only with 
     } finally { headUnit.coding(7); clearInmem(); }
 });
 
+/* Reading the binary fails here (mode 000), so a decision made without it
+ * is the proof that the step does not read it. The time bound catches a
+ * wait: nothing in this world changes while the step runs and nothing else
+ * holds the state lock, so each wait the step can make (the cluster coding,
+ * BOOT_CODING_WAIT_MS, and its settle, a second as on the car; the coding a
+ * plan waits for, polled every second; the wall clock, CLOCK_WAIT_MS) ends
+ * at once or lasts a second or more. systemctl, which arming asks for
+ * carplay's unit, answers from a script and recmgr's records are the
+ * world's, so the time is the step's own: tens of milliseconds, more on a
+ * busy test runner. */
 test('the boot step decides from stat and small files: an unreadable binary is armed or left alone, in milliseconds', () => {
     for (const kind of ['unproven', 'original', 'none']) {
         const w = makeWorld();
         w.install('carplay', kind);
+        const sc = path.join(w.dir, 'systemctl');
+        fs.writeFileSync(sc, '#!/bin/sh\ncase "$*" in *Environment*) echo Environment=LD_PRELOAD=/usr/lib/libschedconfig.so.1;; esac\ncase "$*" in *User*) echo User=cia_13002;; esac\n', { mode: 0o755 });
         fs.chmodSync(w.T.carplay.target, 0o000);   /* reading it would fail */
         try {
-            const r = runBootStep(w, 'carplay', 'A');
+            const r = runBootStep(w, 'carplay', 'A', { WOC_SYSTEMCTL: sc, WOC_CODING_SETTLE_MS: '1000', WOC_SIN_DIR: path.join(w.dir, 'sin') });
             assert.strictEqual(r.status, 0, r.stdout + r.stderr);
             assert(new RegExp('carplay boot check: ' + (kind === 'unproven' ? 'armed \\(unproven patch, 0 failed\\)' : 'idle')).test(r.stdout), kind + ': ' + r.stdout);
-            assert(r.own < 100, kind + ': its own work took ' + r.own + ' ms');
-            console.log(`     (${kind}: boot step ${r.ms} ms in all, ${r.own} ms after node started)`);
+            assert.strictEqual(armedNow(), kind === 'unproven', kind + ': the next start armed: ' + r.stdout);
+            assert(r.own < 1000, kind + ': its own work took ' + r.own + ' ms');
+            console.log(`     (${kind}: boot step ${r.ms} ms in all, ${r.own} ms its own work)`);
         } finally { fs.chmodSync(w.T.carplay.target, 0o755); }
     }
 });

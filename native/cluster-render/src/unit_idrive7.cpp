@@ -32,10 +32,10 @@ void renderer_events(RamsesConsole *console, SlotManager *slots)
     uint64_t dropped = 0;
     console->take(&events, &raw, &dropped);
     for (const std::string &line : raw)
-        log_info("ramses: %.400s", line.c_str());
+        log_info("ramses: %.1000s", line.c_str());
     if (dropped)
-        log_info("ramses: %llu more such lines not logged (at most %u a minute)", (unsigned long long)dropped,
-                 RamsesConsole::kRawPerMinute);
+        log_info("ramses: %llu more such lines not logged (at most %u a minute naming our scenes, %u others)",
+                 (unsigned long long)dropped, RamsesConsole::kRawPerMinute, RamsesConsole::kOtherPerMinute);
     for (const ConsoleEvent &e : events) {
         switch (e.kind) {
         case ConsoleEvent::Subscribed:

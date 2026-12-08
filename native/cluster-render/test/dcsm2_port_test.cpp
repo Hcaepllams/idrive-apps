@@ -26,7 +26,9 @@
  * nothing; wanted, it is a map alone; the linger over, or parked with
  * nothing wanting it, an unmap alone, whose map statuses are no loss; a
  * loaded fetch the KOMBI removes is released and fetched again on the
- * ladder; with no preload layer, the usual unmap and unfetch.
+ * ladder; with no preload layer, the usual unmap and unfetch. Another
+ * content unmapped after its failed fetch in the shown map's slot: the map
+ * unmapped with no unfetch and mapped again with no fetch.
  *
  * The field-log diagnostics: an undecoded notification is logged with its
  * start in hex at most every 10 s per event id, with the number not logged
@@ -847,6 +849,38 @@ static void preload()
     ok("preload: a showing after the unmap is ignored", u.m.status(1).state == TargetState::Loaded && calls_are(""));
 }
 
+/* The car after a head-unit boot: ours shown, then the HMI's map fetch
+ * failed and its unmap hid slot 0x100 on the KOMBI (slots.h, Hidden slot):
+ * ours unmapped with no unfetch, and mapped again with no fetch once the
+ * table reports it unmapped. */
+static void hidden_slot()
+{
+    const uint64_t kHmiMap = 0x01000300;
+    Rig r;
+    r.map_asked(true);
+    r.table(0, 1);
+    r.port.on_map_status(kMap, 0, dcsm::E_MAP_STATUS_MAPPED_FOREGROUND, r.now);
+    calls.clear();
+    r.port.on_fetch_status(kHmiMap, dcsm::E_FETCH_STATUS_FETCHING, r.now);
+    r.port.on_fetch_status(kHmiMap, dcsm::E_FETCH_STATUS_FAILED, r.now);
+    r.now += 1130;
+    r.table(3, 1);
+    r.now += 2530;
+    r.port.on_map_status(kHmiMap, 0, dcsm::E_MAP_STATUS_UNMAPPED, r.now);
+    ok("the HMI's map unmapped after its failed fetch: ours unmapped, not unfetched",
+       calls_are("unmap 0x10004f0") && r.m.status(0).state == TargetState::Loaded);
+    r.port.on_reply(dcsm::kReqUnmapContent, true, dcsm::E_DCSM_OK, "E_DCSM_OK", r.now);
+    r.port.on_map_status(kMap, 1, dcsm::E_MAP_STATUS_UNMAPPED, r.now);
+    r.table(0, 0);
+    for (int k = 0; k < 120; k++)
+        r.tick();
+    ok("reported unmapped: mapped again with no fetch", calls_are("map 0x10004f0 class 0 slot 0x100"));
+    r.port.on_reply(dcsm::kReqMapContent, true, dcsm::E_DCSM_OK, "E_DCSM_OK", r.now);
+    r.table(0, 1);
+    r.port.on_map_status(kMap, 0, dcsm::E_MAP_STATUS_MAPPED_FOREGROUND, r.now);
+    ok("and shown", r.m.status(0).state == TargetState::Shown);
+}
+
 int main()
 {
     basics();
@@ -859,6 +893,7 @@ int main()
     kept_through_lock();
     stalled_fetch();
     preload();
+    hidden_slot();
     std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     return failures ? 1 : 0;
 }

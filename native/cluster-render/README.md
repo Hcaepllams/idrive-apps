@@ -205,6 +205,14 @@ Every client's layers on a target are drawn in that target's scene.
   with the head unit. From the second in a row the scene is published again, and every third in a row
   the service reconnects to RAMSES, at most once a minute. Each is logged
   as an `INCIDENT` line.
+- **Hidden map area** (iDrive 7). The KOMBI hides the map's area whenever
+  a content it remembers in that slot is unmapped, even while ours is
+  shown there: after a head-unit boot, a navigation map the HMI asks for
+  before it is ready fails to load, its unmap hides the area, and the map
+  shows black while the KOMBI still reports it shown. When content that
+  is not ours is unmapped within 60 s of a failed fetch (and not fetched
+  since) and the shown map's slot lists it, the map is unmapped and mapped again (no
+  fetch), which shows the area again; logged as `INCIDENT` lines.
 
 ### Upload budget
 

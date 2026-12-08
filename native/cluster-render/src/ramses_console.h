@@ -28,11 +28,16 @@
  * one of the above) are dropped: at info they are several a second. Any
  * other line (another library's console log) goes on to the original stdout
  * unchanged. Of RAMSES's lines it keeps the parsed events, with the time
- * each was read, and, as raw text without colour codes, the first
- * kFirstLines that are not the 2-second statistics (ramses.Periodic), then
- * every line that mentions one of our scene ids or contains "ubscri" (not
- * the statistics), at most kRawPerMinute a minute, so field logs show the
- * exact formats even where the parser misses one. Every line read is counted
+ * each was read, and, as raw text without colour codes: every line that
+ * mentions one of our scene ids or contains "ubscri", at most
+ * kRawPerMinute a minute, so field logs show the exact formats even where
+ * the parser misses one; every other line but the 2-second statistics
+ * (ramses.Periodic), at most kOtherPerMinute a minute: the connections to
+ * the display, the resources its renderer asks for, RAMSES's warnings, so
+ * a field log shows what RAMSES saw when the display stops drawing a scene
+ * it still lists as shown; and the statistics read in the first
+ * kPeriodicBurstMs of every kPeriodicEveryMs, the scenes' states among
+ * them. Every line read is counted
  * by its context ("other" for another library's), with the time of the
  * last, so the status shows whether the console stays alive while no
  * subscription line comes.
@@ -98,8 +103,10 @@ bool console_interesting(const std::string &line, const std::vector<uint64_t> &s
 
 class RamsesConsole {
 public:
-    static const unsigned kRawPerMinute = 30;
-    static const unsigned kFirstLines = 20;
+    static const unsigned kRawPerMinute = 60;
+    static const unsigned kOtherPerMinute = 60;
+    static const int64_t kPeriodicEveryMs = 60000;
+    static const int64_t kPeriodicBurstMs = 1000;
     static const size_t kMaxContexts = 16;
     /* RAMSES lines further apart than this: the console was not live in
      * between (its statistics come every 2 s at INFO). */
@@ -116,7 +123,7 @@ public:
     void stop();
     int fd() const { return wake_[0]; }
     /* What was read since the last call, oldest first, and how many raw
-     * lines went over kRawPerMinute since. Any thread. */
+     * lines went over kRawPerMinute or kOtherPerMinute since. Any thread. */
     void take(std::vector<ConsoleEvent> *events, std::vector<std::string> *raw, uint64_t *raw_dropped);
     /* "N lines (context n, ...), the last X s ago", most frequent context
      * first. Any thread. */
@@ -146,9 +153,10 @@ private:
     std::vector<ConsoleEvent> events_;
     std::vector<std::string> raw_;
     uint64_t raw_dropped_ = 0;
-    unsigned raw_minute_ = 0;    /* raw lines kept in the minute from raw_since_ms_ */
+    unsigned raw_minute_ = 0;    /* lines naming our scenes kept in the minute from raw_since_ms_ */
+    unsigned other_minute_ = 0;  /* other lines kept in that minute */
     int64_t raw_since_ms_ = -1;
-    unsigned first_ = 0;         /* RAMSES lines other than the statistics read so far, up to kFirstLines */
+    int64_t periodic_since_ms_ = -1;   /* the start of the statistics' last burst kept */
     std::map<std::string, uint64_t> contexts_;   /* lines read, by context */
     uint64_t lines_ = 0;
     int64_t last_ms_ = -1;

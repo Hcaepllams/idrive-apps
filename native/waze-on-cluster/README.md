@@ -157,9 +157,35 @@ down the middle of the map, where every navigation app then puts it
 heavy white way to go, the roads not taken (a fork's other branch, the
 motorway left, a roundabout's ring) grey. The text is antialiased Roboto drawn ahead of time
 (`src/card_font.h`, `tools/card_font.py`; Apache License 2.0,
-`LICENSES/Apache-2.0.txt`), with Latin, Greek and Cyrillic letters; a line
-that does not fit ends in an ellipsis. `make build/host/turn_card_preview`
-writes every kind of card as one picture.
+`LICENSES/Apache-2.0.txt`), with Latin, Greek and Cyrillic letters. A road
+name in another script takes its letters from that script's pack in
+`fonts/`, drawn ahead of time from Noto (`src/card_pack.h`; SIL Open Font
+License 1.1, `LICENSES/OFL-1.1.txt`):
+
+| Pack | Letters | Size |
+|---|---|---|
+| `card-ko.font` | Korean: KS X 1001's 2,350 Hangul syllables | 345 KB |
+| `card-ja.font` | Japanese: kana and JIS X 0208's 6,355 kanji | 1.1 MB |
+| `card-zh-hans.font` | Simplified Chinese: GB 2312's 6,763 hanzi | 1.1 MB |
+| `card-zh-hant.font` | Traditional Chinese: Big5's 5,401 level 1 hanzi | 920 KB |
+| `card-he.font` | Hebrew | 2 KB |
+| `card-ar.font` | Arabic, Persian and Urdu letters | 19 KB |
+| `card-th.font` | Thai | 5 KB |
+| `card-ka.font`, `card-hy.font` | Georgian, Armenian | 4 KB, 6 KB |
+
+A pack is mapped, read-only, the first time a road name has a letter of
+its script, and only the parts of it drawn are read from the file; road
+names in Latin, Greek and Cyrillic open none. A line's CJK letters come
+from the Japanese pack where it has kana, otherwise from the first pack,
+in the order of the region the last line that told one apart was in,
+Simplified then Traditional Chinese then Japanese, that has them all.
+Arabic letters are joined, a Hebrew or Arabic line is shown right to left
+with its numbers left to right, and Thai tone marks over a vowel are
+raised. Scripts that need a shaping engine (Devanagari and the other Indic
+scripts, Khmer, Myanmar, Lao) are not drawn. A letter none of the fonts
+has is a `?`, and a line that does not fit ends in an ellipsis.
+`make build/host/turn_card_preview` writes every kind of card as one
+picture, `scripts` the road names in each pack's script.
 
 What it shows is the BMW navigation's next manoeuvre as the cluster's route
 box has it, CarPlay's guidance included (`guidance = 1`): the tool reads

@@ -150,6 +150,14 @@ assert(/\nmusl libc /.test(notices) && /\nThe Rust Standard Library \d/.test(not
  * ships beside the binary that holds the glyphs. */
 assert(c.files.some(function (f) { return f.path === 'LICENSE-Apache-2.0.txt' && f.from === 'LICENSES/Apache-2.0.txt' && f.mode === '0644'; }) &&
     /Apache License\s+Version 2\.0/.test(fs.readFileSync(path.join(root, 'LICENSES', 'Apache-2.0.txt'), 'utf8')), 'the Apache License 2.0 installed');
+/* The road font's packs of other scripts are drawn from Noto, under the SIL
+ * Open Font License 1.1: every pack in fonts/ installed under its name, the
+ * license's text beside them. */
+fs.readdirSync(path.join(root, 'fonts')).forEach(function (n) {
+    assert(c.files.some(function (f) { return f.path === 'fonts/' + n && f.from === 'fonts/' + n && f.mode === '0644'; }), n + ' installed');
+});
+assert(c.files.some(function (f) { return f.path === 'LICENSE-OFL-1.1.txt' && f.from === 'LICENSES/OFL-1.1.txt' && f.mode === '0644'; }) &&
+    /SIL OPEN FONT LICENSE Version 1\.1/.test(fs.readFileSync(path.join(root, 'LICENSES', 'OFL-1.1.txt'), 'utf8')), 'the SIL Open Font License 1.1 installed');
 assert(c.files.some(function (f) { return f.path === 'journal_keep.js'; }), 'journal_keep.js installed: what the units run in an earlier release\'s current/');
 console.log('ok   journal and logs units: in recmgr, ordered against none of the head unit\'s, started by a timer 10 s after boot or on demand, no core dumps, root only in node and the firewall unit');
 
