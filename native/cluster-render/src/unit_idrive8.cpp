@@ -130,6 +130,9 @@ public:
             *why = p_.getStatusMessage(s);
             log_warn("dcsm: content %llu: %s remembered focus: %s", (unsigned long long)content,
                      enabled ? "requesting" : "releasing", why->c_str());
+        } else {
+            log_info("dcsm: content %llu: remembered focus %s", (unsigned long long)content,
+                     enabled ? "requested" : "released");
         }
         return s == ramses::StatusOK;
     }

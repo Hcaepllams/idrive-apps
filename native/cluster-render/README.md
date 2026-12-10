@@ -562,15 +562,16 @@ guide hold, and `panel` does not exist (a layer on it is refused).
   when it is offered).
 - **Remember a widget.** Set `id8_<name>_remember = 1` on a dynamic
   widget with `_focus = 0`. The service saves the last opted-in widget
-  shown in each layout and briefly requests its focus after the first
-  layout report or a layout change. A pop-up with `_focus = 1` takes
+  shown in each layout and requests its focus after the first layout
+  report or a layout change. If the widget is not shown within 2 s, the
+  request expires. While the restored widget is shown, the service holds
+  the request until the cluster hides or releases the widget, the layout
+  changes, or another widget is shown. A pop-up with `_focus = 1` takes
   precedence. The file defaults to
   `/var/opt/cluster-render/state/widget-selection`. Set
   `id8_widget_selection_path =` in the main settings, local_conf or on the
-  command line to disable memory. CAR-ONLY: restore on cold boot and layout
-  changes, and whether the cluster reports `NotFocused` when the driver
-  leaves the widget. The service clears a parked selection after that
-  status persists for 2 s without a pop-up or layout change.
+  command line to disable memory. The service clears a parked selection
+  when `NotFocused` persists for 2 s without a pop-up or layout change.
 - **Your own widget.** A target is its keys: `id8_<name>_<field>` for any
   name of lowercase letters and digits, with the fields `category`,
   `content`, `scene_id`, `size`, `linger_ms`, `description`, `order`,

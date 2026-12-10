@@ -114,7 +114,7 @@ public:
     /* An answer, offer transition or widget focus timer still needs dispatch. */
     bool transitioning() const
     {
-        if (!answers_.empty() || !stopped_.empty() || focus_content_)
+        if (!answers_.empty() || !stopped_.empty() || focus_release_pending_ || focus_timeout_at_)
             return true;
         for (const auto &kv : contents_)
             if (kv.second.phase != Phase::Shown)
@@ -152,8 +152,10 @@ private:
     void park(Content &c, int64_t now_ms);
     bool static_focus_active() const;
     bool selection_is_parked(const Content &c) const;
+    void cancel_pending_timers();
     void cancel_widget_actions();
     bool release_focus();
+    void reset_focus();
     void end_focus();
     void dispatch_widget_memory(int64_t now_ms);
 
@@ -165,7 +167,8 @@ private:
     uint32_t layout_ = 0;
     uint64_t selected_before_layout_ = 0;
     uint64_t focus_content_ = 0;
-    int64_t cancel_focus_at_ = 0;
+    bool focus_release_pending_ = false;
+    int64_t focus_timeout_at_ = 0;
     bool focus_release_retried_ = false;
     SlotManager *manager_ = nullptr;
     bool up_ = false;

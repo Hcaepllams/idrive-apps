@@ -369,12 +369,20 @@ static void cold_restore()
     r.port.dispatch(320);
     ok("a cold restore asks for the saved widget", calls_are("focus 43204001"));
     r.port.on_show(kWidget, 340);
-    ok("a pending focus release keeps the loop active even when all offers are shown", r.port.transitioning());
     r.port.dispatch(340);
-    ok("showing the widget releases its request promptly", calls_are("unfocus 43204001"));
-    r.port.on_hide(kWidget, 400);
-    r.size(kWidget, 4, 410);
+    ok("showing the restored widget holds its request at the steady dispatch rate",
+       calls_are("") && !r.port.transitioning());
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 410);
+    r.port.dispatch(410);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, 600);
     r.port.dispatch(3000);
+    ok("transient NotFocused and the original timeout preserve the shown widget and its selection",
+       calls_are("") && saved() == kWidget);
+    r.port.on_hide(kWidget, 3100);
+    r.port.dispatch(3100);
+    ok("hiding the restored widget releases its focus immediately", calls_are("unfocus 43204001"));
+    r.size(kWidget, 4, 3110);
+    r.port.dispatch(3500);
     ok("repeated size updates in the same layout do not request focus again", calls_are(""));
 
     MemoryRig disabled("");
@@ -417,8 +425,10 @@ static void layout_selections()
     ok("changing to layout 4 restores its widget", calls_are("focus 43204001"));
     r.port.on_show(kWidget, 400);
     r.port.dispatch(400);
-    ok("the layout 4 request is released", calls_are("unfocus 43204001"));
+    ok("the shown layout 4 widget keeps its focus request", calls_are(""));
     r.port.on_release(kWidget, 410);
+    r.port.dispatch(410);
+    ok("a release from the cluster ends the held request", calls_are("unfocus 43204001"));
     r.size(kOtherWidget, 5, 420);
     r.port.dispatch(720);
     ok("changing to layout 5 restores its widget", calls_are("focus 43204002"));
@@ -447,11 +457,13 @@ static void layout_status_before_size()
     r.port.on_show(kOtherWidget, 2060);
     ok("show before size uses the layout from status", saved(4) == kWidget && saved(5) == kOtherWidget);
     r.port.dispatch(2060);
-    ok("show releases the focus request from layout status", calls_are("unfocus 43204002"));
-    r.port.on_hide(kOtherWidget, 2070);
+    ok("show holds the focus request from layout status", calls_are(""));
     r.size(kOtherWidget, 5, 2080);
     r.port.dispatch(2380);
     ok("a size report for the same layout does not restore again", calls_are(""));
+    r.port.on_layout(kWidget, 4, 2390);
+    r.port.dispatch(2390);
+    ok("a layout change releases a shown widget's request before any hide", calls_are("unfocus 43204002"));
 }
 
 static void layout_reported_by_map()
@@ -536,6 +548,38 @@ static void opted_out_selection_cancels_restore()
     r.port.dispatch(310);
     ok("showing an opted-out widget cancels the restore and preserves the saved selection",
        calls_are("") && saved() == kWidget);
+}
+
+static void held_focus_yields()
+{
+    seed_selection();
+    MemoryRig r;
+    TargetSpec popup = r.offer(kWidget);
+    r.offer(kOtherWidget);
+    r.size(kWidget, 4, 10);
+    r.port.dispatch(310);
+    r.port.on_show(kWidget, 320);
+    r.port.dispatch(320);
+    ok("the restored widget holds focus while another widget is offered", calls_are("focus 43204001"));
+    r.port.on_show(kOtherWidget, 400);
+    r.port.dispatch(400);
+    ok("showing another widget releases the held request and saves the new selection",
+       calls_are("unfocus 43204001") && saved() == kOtherWidget);
+
+    r.port.on_hide(kOtherWidget, 410);
+    r.port.on_layout(kOtherWidget, 5, 420);
+    r.port.on_layout(kOtherWidget, 4, 430);
+    r.port.dispatch(730);
+    r.port.on_show(kOtherWidget, 740);
+    r.port.dispatch(740);
+    ok("the newly selected widget also holds focus on restore", calls_are("focus 43204002"));
+    popup.content = popup.scene_id = kPopUp;
+    popup.remember = false;
+    popup.static_focus = true;
+    r.port.request(popup);
+    r.port.dispatch(750);
+    ok("offering a static-focus pop-up releases the shown widget's request",
+       calls_are("offer 43204003 in 43100301; unfocus 43204002"));
 }
 
 static void late_offer_restores_selection()
@@ -726,6 +770,7 @@ int main()
     layout_after_last_stop();
     newer_selection();
     opted_out_selection_cancels_restore();
+    held_focus_yields();
     late_offer_restores_selection();
     cancel_clear();
     static_focus();
