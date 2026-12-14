@@ -332,6 +332,8 @@ int main()
         ok("a target by its keys alone loads on iDrive 8",
            loaded && t.size() == 6 && t[5].name == "mine" && t[5].slot == 43100301 && t[5].content == 43204020 &&
                t[5].scene_id == 0x4d4755000020ull && t[5].width == 2240 && t[5].height == 896 && t[5].linger_ms == 2000);
+        ok("only the shipped pop-up asks for static focus",
+           loaded && t.size() == 6 && !t[3].static_focus && t[4].static_focus && !t[5].static_focus);
         cld::Config d;
         define_keys(&d);
         d.set_pair("id8_targets += mine", &err);

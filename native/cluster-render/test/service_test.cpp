@@ -88,6 +88,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -138,7 +139,16 @@ static int next_rig()
 struct Rig {
     std::string path = "/tmp/crs-service-test-" + std::to_string(getpid()) + "-" + std::to_string(next_rig()) + ".sock";
     FakeGpu gpu;
-    FakePort port;
+    struct : FakePort {
+        std::set<uint64_t> remembered;
+        void set_remember(uint64_t content, bool enabled) override
+        {
+            if (enabled)
+                remembered.insert(content);
+            else
+                remembered.erase(content);
+        }
+    } port;
     ServiceConfig sc;
     std::unique_ptr<Service> svc;
     std::vector<cr::Client *> clients;
@@ -417,6 +427,56 @@ static uint32_t show_map(Rig &r, cr::Client &a, const cr::LayerOptions &lo)
     a.frame(map, f.data(), f.size(), 1);
     r.pump(400);
     return map;
+}
+
+static void layer_remember()
+{
+    Rig r;
+    const uint64_t widget = 43204001;
+    r.sc.targets[0].content = widget;
+    r.sc.fade_ms = 200;
+    r.start();
+    cr::Client client("widget", r.path);
+    r.clients = {&client};
+    r.pump(50);
+    cr::LayerOptions lo;
+    lo.target = "map";
+    cr::ImageOptions image;
+    image.w = image.h = 4;
+    const uint32_t first = client.image(lo, image);
+    const uint8_t pixels[4 * 4 * 4] = {};
+    client.pixels(first, {}, pixels, sizeof pixels);
+    r.pump(400);
+    ok("a ready layer defaults to remember 0", r.port.requests == 1 && r.port.remembered.empty());
+
+    cr::LayerOptions other = lo;
+    other.remember = other.prewarm = true;
+    const uint32_t second = client.video(other, cr::VideoOptions());
+    r.pump(100);
+    ok("a prewarmed layer opts an existing offer in", r.port.remembered.count(widget));
+    other.prewarm = false;
+    client.set(second, other);
+    r.pump(100);
+    ok("a layer without a frame or prewarm does not opt in", r.port.remembered.empty());
+    lo.remember = true;
+    client.set(first, lo);
+    r.pump(100);
+    ok("set on a ready layer updates the same offer", r.port.requests == 1 && r.port.remembered.count(widget));
+
+    r.svc.reset();
+    r.port.remembered.clear();
+    r.start();
+    r.pump(2000);
+    ok("reconnect offers the target with the latest layer option", r.port.remembered.count(widget));
+    other.prewarm = true;
+    other.visible = false;
+    client.set(second, other);
+    lo.visible = false;
+    client.set(first, lo);
+    r.pump(50);
+    ok("hiding the last visible layer opts out during the fade", r.port.remembered.empty());
+    r.pump(300);
+    ok("hidden layers remain opted out after the fade", r.port.remembered.empty());
 }
 
 /* A hold of the guidance slot following the map. */
@@ -5443,6 +5503,7 @@ int main()
     take_over_and_fall_back();
     guide_hold();
     guide_hold_choice();
+    layer_remember();
     hud_yield_choice();
     hud_auto_move();
     display_drops();

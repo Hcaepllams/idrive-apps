@@ -330,6 +330,7 @@ struct TargetSpec {
     bool scene_files = false;
     uint32_t content_class = 0;
     uint64_t content = 0;   /* iDrive 8 */
+    bool static_focus = false;
     uint64_t scene_id = 0;
     uint32_t width = 0, height = 0;   /* scene size in pixels */
     int linger_ms = 2000;             /* kept mapped this long after the last layer stops wanting it */
@@ -403,6 +404,8 @@ public:
     /* Show the target's published scene in its slot. Answered by
      * SlotManager::on_shown or on_refused. */
     virtual void request(const TargetSpec &t) = 0;
+    /* The active layers' choice for an offered iDrive 8 widget. */
+    virtual void set_remember(uint64_t /*content*/, bool /*remember*/) {}
     /* Take it out of its slot. No answer is awaited. */
     virtual void release(const TargetSpec &t) = 0;
     /* The display unmapped t's scene with a lock of its slot: keep it
@@ -576,7 +579,8 @@ public:
      * the holds that follow it hold (guide_hold) and lets it give way to the
      * stock pop-ups (yield), and whether any of its layers, visible or
      * not, has preload 1 (Preload, above). */
-    void want(int target, bool wanted, bool contend, bool guide_hold = true, bool yield = true, bool preload = false);
+    void want(int target, bool wanted, bool contend, bool guide_hold = true, bool yield = true, bool preload = false,
+              bool remember = false);
     /* After the compositor's wants: each hold is wanted, contending, exactly
      * while the target it follows is shown and its wanting layers let it
      * hold (none has guide_hold false), one of take_over_contents is mapped
@@ -742,6 +746,7 @@ private:
         TargetStatus status;
         bool wanted = false, contend = false, guide_hold = true;
         bool yield = true;   /* no wanting layer has yield false (popup_blocks) */
+        bool remember = false;
         bool requested = false;
         bool refused = false;        /* a hold whose slot the display refused: not asked for again */
         bool declined = false;       /* a hold: the target it follows does not let it hold */

@@ -28,6 +28,8 @@ the head unit is restarted before it comes back.
 When the cluster stops answering mid-drive while the map uploads, later
 drives upload a step slower, so a cluster that cannot keep up stops losing
 the map.
+On iDrive 8, widgets that opt in can remember the last selection for each
+cluster layout and request it again at startup or when the layout changes.
 
 ## 0.9.7
 

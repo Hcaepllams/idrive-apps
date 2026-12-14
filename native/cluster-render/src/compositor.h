@@ -653,7 +653,7 @@ private:
             int z = 0;
             uint32_t others_fps = 0;
             bool visible = false, exclusive = false, prewarm = false, preload = false;
-            bool contend = false, guide_hold = true, yield = true;
+            bool contend = false, guide_hold = true, yield = true, remember = false;
             bool ready = false, shown = false, refused = false;
             bool have = true, clean = true, aref = false;
         } arr_snap;

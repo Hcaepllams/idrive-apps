@@ -2271,7 +2271,7 @@ bool Compositor::arrangement_needed(int64_t now_ms) const
         const Entry::ArrSnap &s = e.arr_snap;
         if (p.klass != s.klass || p.z != s.z || p.others_fps != s.others_fps || p.visible != s.visible ||
             p.exclusive != s.exclusive || p.prewarm != s.prewarm || p.preload != s.preload ||
-            p.contend != s.contend || p.guide_hold != s.guide_hold || p.yield != s.yield ||
+            p.contend != s.contend || p.guide_hold != s.guide_hold || p.yield != s.yield || p.remember != s.remember ||
             l.ready(now_ms) != s.ready || (l.on_display() && !e.fx_wait) != s.shown || !l.refusal().empty() != s.refused)
             return true;
         if (!e.binds.empty() && (assets_have(e) != s.have || assets_clean(e) != s.clean ||
@@ -2324,6 +2324,7 @@ void Compositor::arrange(int64_t now_ms)
             s.contend = p.contend;
             s.guide_hold = p.guide_hold;
             s.yield = p.yield;
+            s.remember = p.remember;
             s.ready = l.ready(now_ms);
             s.shown = l.on_display() && !e.fx_wait;   /* waiting for its shaders: not on the display */
             s.refused = !l.refusal().empty();
@@ -2343,6 +2344,7 @@ void Compositor::arrange(int64_t now_ms)
             it.contend = p.contend;
             it.guide_hold = p.guide_hold;
             it.yield = p.yield;
+            it.remember = p.remember;
             it.shown = s.shown;
             items.push_back(it);
         }
@@ -2364,7 +2366,7 @@ void Compositor::arrange(int64_t now_ms)
             t.arr.contend = t.arr.contend || scenes_[sc].contend;
         }
         fade((int)ti, t, now_ms);
-        slots_->want((int)ti, t.arr.wanted, t.arr.contend, t.arr.guide_hold, t.arr.yield, t.arr.preload);
+        slots_->want((int)ti, t.arr.wanted, t.arr.contend, t.arr.guide_hold, t.arr.yield, t.arr.preload, t.arr.remember);
         if (!t.graph)
             continue;
         const bool cv = t.composite && t.composite->attached();
@@ -2517,8 +2519,8 @@ void Compositor::fade(int ti, Target &t, int64_t now_ms)
     } else if (t.arr.wanted) {
         t.fade = std::min(1.0f, t.fade + step);
     } else {
-        /* Nothing wants the target: the layers drawn when something last
-         * did stay drawn, and the target wanted, while they fade out. */
+        /* Nothing wants the target: keep drawing the last layers while they
+         * fade, with widget memory still based on active layers. */
         held_scratch_.clear();
         bool fades = false;
         for (uint32_t id : t.last_drawn) {

@@ -56,6 +56,7 @@ struct LayerOptions {
     bool contend = false;            /* retries a slot the stock HMI takes */
     bool guide_hold = true;          /* false: the stock HMI's guidance box shows while this layer wants the map */
     bool yield = true;               /* false: the target stays shown over the stock HMI's pop-ups while this layer wants it */
+    bool remember = false;            /* remember this iDrive 8 widget while the layer wants its target */
     /* While this layer is shown, every other client's video at most this
      * many updates a second (15 at least), so this app gets the upload
      * bandwidth they leave; 0: no request (PROTOCOL.md "Bandwidth for a layer"). Sent

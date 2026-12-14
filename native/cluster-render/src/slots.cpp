@@ -265,10 +265,15 @@ bool SlotManager::yields(int i, int64_t now_ms)
     return true;
 }
 
-void SlotManager::want(int i, bool wanted, bool contend, bool guide_hold, bool yield, bool preload)
+void SlotManager::want(int i, bool wanted, bool contend, bool guide_hold, bool yield, bool preload, bool remember)
 {
     t_[i].wanted = wanted && !t_[i].refused;
     t_[i].contend = t_[i].wanted && contend;
+    if (t_[i].remember != remember) {
+        t_[i].remember = remember;
+        if (t_[i].requested)
+            port_->set_remember(specs_[i].content, remember);
+    }
     t_[i].guide_hold = guide_hold;
     t_[i].yield = yield;
     t_[i].preload = preload && !t_[i].refused;
@@ -884,6 +889,8 @@ void SlotManager::acquire(int i, int64_t now_ms)
         note_ahead(i);
     t.watch_ms = now_ms;
     port_->request(spec);
+    if (t.remember)
+        port_->set_remember(spec.content, true);
     set(i, TargetState::Acquiring, Holder::None, "", now_ms);
 }
 

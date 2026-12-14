@@ -50,6 +50,11 @@ namespace crs {
 const uint64_t kWidgetCategory = 43100301;
 const uint64_t kWidgetContentFirst = 43202001, kWidgetContentLast = 43205000;
 const uint64_t kHeadUnitContentFirst = 43202020, kHeadUnitContentLast = 43202120;
+inline bool dynamic_widget_content(uint64_t content)
+{
+    return content >= kWidgetContentFirst && content <= kWidgetContentLast &&
+           (content < kHeadUnitContentFirst || content > kHeadUnitContentLast);
+}
 const uint64_t kOurScenes = 0x4d4755000000ull;
 const size_t kMaxDropInTargets = 8;
 /* A widget's menu picture (id8_<name>_preview) is at most this. */

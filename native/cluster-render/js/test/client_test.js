@@ -676,7 +676,7 @@ async function main() {
     rc.connect();
     const rcv = rc.canvas({ target: 'panel', w: 32, h: 32 });
     const rin = rc.effect({ target: 'panel', canvas: rcv, w: 32, h: 32, fs: 'void main(){}' });
-    const rout = rc.effect({ target: 'panel', w: 32, h: 32, fs: 'void main(){}' });
+    const rout = rc.effect({ target: 'panel', remember: true, w: 32, h: 32, fs: 'void main(){}' });
     rc.bind(rout, 'u_cv', rcv);
     const rgrid = Buffer.alloc(16 * 16, 255);
     const rfont = Font.fromGrid({ pixels: rgrid, w: 16, h: 16, cols: 2, rows: 1, chars: '12' });
@@ -689,6 +689,10 @@ async function main() {
     await sleep(100);
     hello({});
     await until(() => rc.ready, 2000);
+    rc.set(rout, { remember: false });
+    ok('remember is sent as 1 on layer and 0 on set',
+        await until(() => got.some((m) => m.op === 'set' && m.ref === rout && m.remember === 0), 2000) &&
+        got.some((m) => m.op === 'layer' && m.ref === rout && m.remember === 1));
     rc.uniform(rin, 'u_level', [0.5]);
     rc.set(rin, { x: 4 });
     const rmesh = rc.mesh({ target: 'panel', canvas: rcv, w: 32, h: 32 });
@@ -713,6 +717,8 @@ async function main() {
         got.some((m) => m.op === 'canvas' && m.ref === rcv) && got.some((m) => m.op === 'layer' && m.ref === rin &&
         m.canvas === rcv && m.x === 4) && got.some((m) => m.op === 'part' && m.ref === rmesh) &&
         got.some((m) => m.binary) && got.some((m) => m.op === 'uniform' && m.ref === rin));
+    ok('reconnect replays the latest remember option',
+        got.some((m) => m.op === 'layer' && m.ref === rout && m.remember === 0));
     const at = (pred) => got.findIndex(pred);
     ok('a service that takes text: the atlas, then the font, then the text layer with its last string taken',
         at((m) => m.op === 'asset' && m.ref === ratlas) >= 0 &&

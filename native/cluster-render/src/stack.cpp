@@ -58,6 +58,7 @@ Arrangement arrange(std::vector<StackItem> items)
             r.contend = r.contend || it.contend;
             r.guide_hold = r.guide_hold && it.guide_hold;
             r.yield = r.yield && it.yield;
+            r.remember = r.remember || it.remember;
         }
     }
     return r;

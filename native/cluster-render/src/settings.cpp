@@ -25,7 +25,6 @@ namespace {
  * offer read them). */
 const char *const kId8Fields[] = {"category", "content", "scene_id", "size",   "linger_ms",
                                   "description", "order", "preview", "background_id", "layouts", "focus"};
-
 /* key is id8_<name>_<field> with a name of lowercase letters and digits:
  * its name. A name has no '_', so the field is the key's end. */
 bool id8_target_key(const std::string &key, std::string *name)
@@ -147,8 +146,7 @@ bool drop_in(const std::string &path, uid_t owner, size_t max_targets, cld::Conf
             *why = "target " + t.name + ": its category is not the widget category " + std::to_string(kWidgetCategory);
             return false;
         }
-        if (t.content < kWidgetContentFirst || t.content > kWidgetContentLast ||
-            (t.content >= kHeadUnitContentFirst && t.content <= kHeadUnitContentLast)) {
+        if (!dynamic_widget_content(t.content)) {
             *why = "target " + t.name + ": its content is not a dynamic widget's (" + std::to_string(kWidgetContentFirst) +
                    "-" + std::to_string(kWidgetContentLast) + ", not " + std::to_string(kHeadUnitContentFirst) + "-" +
                    std::to_string(kHeadUnitContentLast) + ")";
@@ -362,6 +360,7 @@ bool load_targets(const cld::Config &cfg, int generation, std::vector<TargetSpec
         t.linger_ms = (int)cfg.num((p + "linger_ms").c_str());
         if (generation == 8) {
             t.content = std::strtoull(cfg.str((p + "content").c_str()).c_str(), nullptr, 0);
+            t.static_focus = cfg.num((p + "focus").c_str()) != 0;
         } else {
             t.content_class = (uint32_t)cfg.num((p + "content_class").c_str());
             t.take_over_stock = cfg.num((p + "take_over_stock").c_str()) != 0;
