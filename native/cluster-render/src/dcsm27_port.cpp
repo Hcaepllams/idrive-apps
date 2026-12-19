@@ -12,19 +12,10 @@ namespace crs {
 namespace {
 
 const int64_t kRestoreDelayMs = 300;
-const int64_t kRestoreWindowMs = 20000;
-const int64_t kRestoreRetryDelayMs = 2000;
-const unsigned kMaxSafeExpandRetries = 3;
-const int64_t kFocusHoldMs = 3000;
-const int64_t kClearDebounceMs = 2000;
+const int64_t kForgetDelayMs = 2000;
 const int64_t kFocusReleaseRetryMs = 20;
 
 unsigned long long u(uint64_t v) { return (unsigned long long)v; }
-
-bool dynamic_widget(const TargetSpec &t)
-{
-    return t.slot == kWidgetCategory && !t.static_focus && dynamic_widget_content(t.content);
-}
 
 }  // namespace
 
@@ -50,6 +41,27 @@ Dcsm27Port::Content *Dcsm27Port::offered(uint64_t content)
     return it == contents_.end() || it->second.phase == Phase::Stopping ? nullptr : &it->second;
 }
 
+Dcsm27Port::Content *Dcsm27Port::pick()
+{
+    return has_layout_ ? offered(memory_.selection(layout_)) : nullptr;
+}
+
+/* The last static-focus pop-up ending restores the pick it interrupted,
+ * unless the driver deselected it. */
+void Dcsm27Port::drop(std::map<uint64_t, Content>::iterator it)
+{
+    const bool was_static = it->second.spec.static_focus;
+    stopped_.push_back(it->second.spec.scene_id);
+    contents_.erase(it);
+    reset_layout_if_idle();
+    if (!was_static || !popup_interrupted_ || static_focus_active())
+        return;
+    popup_interrupted_ = false;
+    Content *p = pick();
+    if (p && !p->forget_at)
+        p->restore_pending = true;
+}
+
 void Dcsm27Port::reset_layout_if_idle()
 {
     for (const auto &kv : contents_)
@@ -58,6 +70,7 @@ void Dcsm27Port::reset_layout_if_idle()
     has_layout_ = false;
     selected_before_layout_ = 0;
     cleared_before_layout_ = false;
+    popup_interrupted_ = false;
 }
 
 void Dcsm27Port::request(const TargetSpec &t)
@@ -76,29 +89,31 @@ void Dcsm27Port::request(const TargetSpec &t)
         contents_.erase(t.content);
         reset_layout_if_idle();
     } else if (remembering_ && t.static_focus) {
-        cancel_widget_actions();
+        if (Content *p = pick())
+            popup_interrupted_ = popup_interrupted_ || p->phase == Phase::Shown || p->hidden || p->restore_at ||
+                                 p->restore_pending || focus_content_ == p->spec.content;
+        queue_focus_release();
     }
 }
 
 void Dcsm27Port::set_remember(uint64_t content, bool remember)
 {
     Content *c = offered(content);
-    if (!remembering_ || !c || !dynamic_widget(c->spec) || c->remember == remember)
+    if (!remembering_ || !c || c->spec.slot != kWidgetCategory || c->spec.static_focus ||
+        !dynamic_widget_content(content) || c->remember == remember)
         return;
     c->remember = remember;
-    c->restore_pending = remember && has_layout_ && memory_.selection(layout_) == content &&
-                         (c->phase == Phase::Offered || !c->shown_in_layout);
-    if (remember) {
-        if (c->phase == Phase::Shown && c->shown_in_layout)
-            record_selection(content);
-    } else {
+    if (!remember) {
+        settle_forget(*c);
         cancel_content_timers(*c);
-        c->released_directly = false;
-        c->safe_expand_retries = 0;
         if (selected_before_layout_ == content)
             selected_before_layout_ = 0;
         if (focus_content_ == content)
             queue_focus_release();
+    } else if (c->phase == Phase::Shown && c->shown_in_layout) {
+        record_selection(content);
+    } else if (c == pick()) {
+        c->restore_pending = true;
     }
 }
 
@@ -116,15 +131,12 @@ void Dcsm27Port::release(const TargetSpec &t)
         selected_before_layout_ = 0;
     if (focus_content_ == t.content)
         end_focus();
+    settle_forget(c);
     cancel_content_timers(c);
-    c.hidden = c.released_after_hide = c.released_directly = false;
-    c.safe_expand_retries = 0;
     std::string why;
     if (!wire_->stop_offer(t.content, &why)) {
         log_error("dcsm: stop of content %llu refused: %s", u(t.content), why.c_str());
-        stopped_.push_back(t.scene_id);
-        contents_.erase(it);
-        reset_layout_if_idle();
+        drop(it);
         return;
     }
     log_info("dcsm: content %llu: offer stopping", u(t.content));
@@ -142,8 +154,10 @@ void Dcsm27Port::on_availability(bool up, int64_t now_ms)
     log_info("dcsm: DCSM provider %s", up ? "available" : "not available");
     up_ = up;
     end_focus();
-    for (const auto &kv : contents_)
+    for (auto &kv : contents_) {
+        settle_forget(kv.second);
         stopped_.push_back(kv.second.spec.scene_id);
+    }
     contents_.clear();   /* gone with the framework; nothing to stop */
     answers_.clear();
     reset_layout_if_idle();
@@ -174,9 +188,9 @@ void Dcsm27Port::dispatch(int64_t now_ms)
 
 int64_t Dcsm27Port::wake_in_ms(int64_t now_ms) const
 {
-    if (focus_release_pending_ && !focus_timeout_at_)
+    if (focus_release_pending_ && focus_retry_at_ <= now_ms)
         return 0;
-    int64_t next = focus_timeout_at_;
+    int64_t next = focus_release_pending_ ? focus_retry_at_ : 0;
     auto include = [&next](int64_t at) {
         if (at && (!next || at < next))
             next = at;
@@ -185,7 +199,7 @@ int64_t Dcsm27Port::wake_in_ms(int64_t now_ms) const
         const Content &c = kv.second;
         if (!focus_content_)
             include(c.restore_at);
-        include(c.pending_clear_at);
+        include(c.forget_at);
     }
     return next ? std::max<int64_t>(0, next - now_ms) : -1;
 }
@@ -219,7 +233,6 @@ void Dcsm27Port::on_size(uint64_t content, const ContentArea &a, int64_t now_ms)
         return;
     Content &c = it->second;
     ContentArea &was = c.area;
-    const bool safe_expanded = a.has_safe && was.has_safe && (a.safe.w > was.safe.w || a.safe.h > was.safe.h);
     bool changed = false;
     if (a.has_render && (!was.has_render || a.render_w != was.render_w || a.render_h != was.render_h)) {
         was.has_render = true;
@@ -254,24 +267,6 @@ void Dcsm27Port::on_size(uint64_t content, const ContentArea &a, int64_t now_ms)
                  was.safe.x, was.safe.y, was.layout);
     if (a.has_layout)
         on_layout(content, a.layout, now_ms);
-    if (safe_expanded && c.safe_in_layout && can_retry_restore(c) && c.safe_expand_retries < kMaxSafeExpandRetries) {
-        ++c.safe_expand_retries;
-        if (focus_content_ == content && !focus_release_pending_) {
-            queue_focus_release();
-            safe_focus_restart_ = true;
-        }
-        arm_restore(c, now_ms);
-        c.restore_retry = false;
-        c.restore_at = now_ms + kRestoreDelayMs;
-    }
-    if (safe_expanded && c.safe_in_layout && c.released_after_hide && !focus_content_ &&
-        c.overlay_restore == OverlayRestore::Attempted && !c.restore_at && can_restore(c)) {
-        /* A longer overlay outlasted the first request. Consume its only fallback. */
-        c.released_after_hide = false;
-        arm_overlay_restore(c, now_ms);
-    }
-    if (a.has_safe)
-        c.safe_in_layout = has_layout_;
 }
 
 void Dcsm27Port::on_layout(uint64_t content, uint32_t layout, int64_t now_ms)
@@ -285,7 +280,9 @@ void Dcsm27Port::on_layout(uint64_t content, uint32_t layout, int64_t now_ms)
         begin_layout(layout, now_ms);
 }
 
-/* A new widget layout gets its own selection and restore window. */
+/* A new widget layout restores its own pick: the first one after idle (a
+ * new offer, a wake) unless the pick is already shown, a later one once
+ * the cluster parks the widget of the old layout. */
 void Dcsm27Port::begin_layout(uint32_t layout, int64_t now_ms)
 {
     const bool first_layout = !has_layout_;
@@ -299,49 +296,23 @@ void Dcsm27Port::begin_layout(uint32_t layout, int64_t now_ms)
         memory_.forget(layout_);
         cleared_before_layout_ = false;
     }
-    const uint64_t pick = memory_.selection(layout_);
-    for (auto &kv : contents_) {
-        Content &c = kv.second;
-        c.safe_in_layout = false;
-        c.safe_expand_retries = 0;
-        c.restore_pending = c.remember && kv.first == pick;
-        if (first_layout) {
-            c.shown_in_layout = c.phase == Phase::Shown ||
-                                (c.shown_in_layout && (c.hidden || c.released_after_hide));
-            if (c.phase == Phase::Shown)
-                c.restore_pending = false;
-        } else {
-            c.shown_in_layout = c.hidden = c.released_after_hide = c.released_directly = false;
-        }
-    }
-    arm_layout_restore(now_ms);
-}
-
-void Dcsm27Port::arm_layout_restore(int64_t now_ms)
-{
-    if (Content *c = offered(memory_.selection(layout_)))
-        arm_restore(*c, now_ms);
+    for (auto &kv : contents_)
+        kv.second.shown_in_layout = first_layout && kv.second.phase == Phase::Shown;
+    Content *p = pick();
+    if (p && !p->shown_in_layout)
+        arm_restore(*p, now_ms);
 }
 
 void Dcsm27Port::arm_restore(Content &c, int64_t now_ms)
 {
-    /* Only the overlay path can recall a widget released after a hide. */
-    if (c.shown_in_layout && c.released_after_hide)
-        return;
-    if (c.restore_pending && remembering_ && !c.pending_clear_at && selection_is_parked(c)) {
+    if (static_focus_active()) {
+        popup_interrupted_ = true;
+    } else if (c.phase == Phase::Offered) {
         c.restore_pending = false;
         c.restore_at = now_ms + kRestoreDelayMs;
-        /* A widget already shown in this layout gets one restore, without retries. */
-        if (!c.shown_in_layout)
-            c.restore_until = now_ms + kRestoreWindowMs;
+    } else {
+        c.restore_pending = true;
     }
-}
-
-void Dcsm27Port::arm_overlay_restore(Content &c, int64_t now_ms)
-{
-    c.restore_pending = c.restore_retry = false;
-    c.overlay_restore = OverlayRestore::Pending;
-    c.restore_at = now_ms + kRestoreDelayMs;
 }
 
 void Dcsm27Port::record_selection(uint64_t content)
@@ -370,22 +341,15 @@ void Dcsm27Port::on_show(uint64_t content, int64_t now_ms)
     Content *c = offered(content);
     if (!c)
         return;
-    const bool late_restore_show = focus_release_timed_out_ && focus_content_ == content && can_restore(*c);
     log_info("dcsm: content %llu shown", u(content));
     c->phase = Phase::Shown;
     c->shown_in_layout = true;
-    c->hidden = c->released_after_hide = c->released_directly = false;
-    c->pending_clear_at = 0;
+    c->hidden = false;
     if (remembering_ && up_ && c->spec.slot == kWidgetCategory && !c->spec.static_focus) {
-        if (focus_content_ == content && (!focus_release_pending_ || safe_focus_restart_ || late_restore_show) &&
-            c->remember) {
-            /* KOMBI needs the focus request to stay enabled while the restored widget is shown. */
-            focus_release_pending_ = focus_release_timed_out_ = safe_focus_restart_ = false;
-            focus_timeout_at_ = 0;
-            cancel_pending_timers();
-        } else {
-            cancel_widget_actions();
-        }
+        /* KOMBI drops a restored widget whose request is disabled once it shows. */
+        if (focus_content_ != content)
+            queue_focus_release();
+        cancel_pending_timers();
         if (c->remember) {
             record_selection(content);
         } else if (dynamic_widget_content(content)) {
@@ -400,6 +364,8 @@ void Dcsm27Port::on_show(uint64_t content, int64_t now_ms)
         manager_->on_shown(c->spec.scene_id, now_ms);
 }
 
+/* The request stays: suppression by the cluster hides the widget whatever
+ * is requested and shows the top request again when it ends. */
 void Dcsm27Port::on_hide(uint64_t content, int64_t now_ms)
 {
     Content *c = offered(content);
@@ -407,53 +373,37 @@ void Dcsm27Port::on_hide(uint64_t content, int64_t now_ms)
         return;
     log_info("dcsm: content %llu hidden", u(content));
     c->hidden = true;
-    c->released_after_hide = c->released_directly = false;
-    c->pending_clear_at = 0;
     park(*c, now_ms);
 }
 
+/* From Shown: the driver's choice, a My Mode or layout change or power-down;
+ * a NotFocused before it forgets the pick. While hidden: the cluster gave up
+ * on it under a system overlay, so the pick is requested again. */
 void Dcsm27Port::on_release(uint64_t content, int64_t now_ms)
 {
     Content *c = offered(content);
     if (!c)
         return;
     log_info("dcsm: content %llu released by the cluster, still offered", u(content));
-    if (c->hidden) {
-        /* The cluster releases a widget that stays covered by a system overlay. */
-        c->released_after_hide = true;
-        c->hidden = false;
-        park(*c, now_ms);
-        /* Parking can stop the offer. Dispatch drains any queued unfocus before recall. */
-        c = offered(content);
-        if (c && c->shown_in_layout && !c->restore_at && can_restore(*c))
-            arm_overlay_restore(*c, now_ms);
-        return;
-    }
-    if (c->phase == Phase::Shown) {
-        if (selected_before_layout_ == content)
-            selected_before_layout_ = 0;
-        c->released_directly = has_layout_ && c->shown_in_layout && c->remember;
-    } else if (focus_content_ == content) {
-        c->restore_retry = can_retry_restore(*c) && now_ms < c->restore_until;
-    }
+    const bool was_shown = c->phase == Phase::Shown, was_hidden = c->hidden;
+    c->hidden = false;
+    if (was_shown && selected_before_layout_ == content)
+        selected_before_layout_ = 0;
+    if ((was_shown || was_hidden) && focus_content_ == content)
+        queue_focus_release();
     park(*c, now_ms);
     /* Parking can synchronously stop and erase the offer. */
-    const auto it = contents_.find(content);
-    if (it != contents_.end())
-        arm_clear(it->second, now_ms);
+    c = offered(content);
+    if (c && was_shown && c->not_focused)
+        c->forget_at = now_ms + kForgetDelayMs;
+    else if (c && was_hidden && c == pick())
+        arm_restore(*c, now_ms);
 }
 
 void Dcsm27Port::park(Content &c, int64_t now_ms)
 {
-    const bool was_shown = c.phase == Phase::Shown;
     c.phase = Phase::Offered;
-    if (c.overlay_restore == OverlayRestore::Pending) {
-        c.overlay_restore = OverlayRestore::None;
-        c.restore_at = 0;
-    }
-    if (focus_content_ == c.spec.content)
-        queue_focus_release();
-    if (was_shown)
+    if (c.restore_pending)
         arm_restore(c, now_ms);
     if (manager_)
         manager_->on_parked(c.spec.scene_id, now_ms);
@@ -464,25 +414,14 @@ void Dcsm27Port::on_stop_accepted(uint64_t content, int64_t now_ms)
     auto it = contents_.find(content);
     if (it == contents_.end())
         return;
-    Content &c = it->second;
     log_info("dcsm: content %llu: offer stopped", u(content));
-    const uint64_t scene = c.spec.scene_id;
-    const bool asked = c.phase == Phase::Stopping;
-    const bool was_static = c.spec.static_focus;
+    const uint64_t scene = it->second.spec.scene_id;
+    const bool asked = it->second.phase == Phase::Stopping;
     if (selected_before_layout_ == content)
         selected_before_layout_ = 0;
     if (focus_content_ == content)
         reset_focus();   /* Focus requests go with the offer. */
-    stopped_.push_back(scene);
-    contents_.erase(it);
-    reset_layout_if_idle();
-    if (was_static && has_layout_) {
-        Content *pick = offered(memory_.selection(layout_));
-        if (pick && can_retry_restore(*pick)) {
-            pick->restore_pending = true;
-            arm_restore(*pick, now_ms);
-        }
-    }
+    drop(it);
     /* Only a stop we asked for is accepted (RAMSES 27's DcsmComponent);
      * should another come, the offer is gone all the same. */
     if (!asked && manager_)
@@ -497,34 +436,25 @@ bool Dcsm27Port::static_focus_active() const
     return false;
 }
 
-bool Dcsm27Port::selection_is_parked(const Content &c) const
+bool Dcsm27Port::can_restore(const Content &c)
 {
-    return c.remember && c.phase == Phase::Offered && memory_.selection(layout_) == c.spec.content &&
-           !(c.shown_in_layout && c.hidden) && !static_focus_active();
+    return c.remember && c.phase == Phase::Offered && &c == pick() && !c.forget_at && !static_focus_active();
 }
 
-bool Dcsm27Port::can_restore(const Content &c) const
+/* The driver already chose another widget; the delay only waits for a
+ * layout change, which an ending offer or service can no longer bring. */
+void Dcsm27Port::settle_forget(Content &c)
 {
-    return remembering_ && up_ && has_layout_ && !c.pending_clear_at && selection_is_parked(c);
-}
-
-bool Dcsm27Port::can_retry_restore(const Content &c) const
-{
-    return !c.shown_in_layout && can_restore(c);
-}
-
-void Dcsm27Port::arm_clear(Content &c, int64_t now_ms)
-{
-    if (remembering_ && has_layout_ && c.released_directly && c.not_focused &&
-        !c.pending_clear_at && selection_is_parked(c))
-        c.pending_clear_at = now_ms + kClearDebounceMs;
+    if (c.forget_at) {
+        c.forget_at = 0;
+        memory_.forget(layout_);
+    }
 }
 
 void Dcsm27Port::cancel_content_timers(Content &c)
 {
-    c.restore_pending = c.restore_retry = c.not_focused = false;
-    c.overlay_restore = OverlayRestore::None;
-    c.restore_at = c.restore_until = c.pending_clear_at = 0;
+    c.restore_pending = c.not_focused = false;
+    c.restore_at = c.forget_at = 0;
 }
 
 void Dcsm27Port::cancel_pending_timers()
@@ -535,10 +465,9 @@ void Dcsm27Port::cancel_pending_timers()
 
 void Dcsm27Port::queue_focus_release()
 {
-    focus_release_timed_out_ = safe_focus_restart_ = false;
     if (focus_content_ && !focus_release_pending_) {
         focus_release_pending_ = true;
-        focus_timeout_at_ = 0;
+        focus_retry_at_ = 0;
     }
 }
 
@@ -550,16 +479,16 @@ void Dcsm27Port::cancel_widget_actions()
 
 void Dcsm27Port::on_focus_status(uint64_t content, WidgetFocusStatus status, int64_t)
 {
-    if (!remembering_ || !up_ || !has_layout_ || memory_.selection(layout_) != content)
+    if (!remembering_ || !up_)
         return;
-    Content *c = offered(content);
-    if (!c || !c->remember)
+    Content *c = pick();
+    if (!c || c->spec.content != content || !c->remember)
         return;
     if (status != WidgetFocusStatus::NotFocused) {
         c->not_focused = false;
-        c->pending_clear_at = 0;
-    } else if (c->phase == Phase::Shown && !static_focus_active()) {
-        /* At shutdown, KOMBI can report NotFocused after parking the widget. */
+        c->forget_at = 0;
+    } else if (c->phase == Phase::Shown && c->shown_in_layout && !static_focus_active()) {
+        /* At power-down KOMBI reports NotFocused after it released the widget. */
         c->not_focused = true;
     }
 }
@@ -573,8 +502,8 @@ bool Dcsm27Port::release_focus()
 void Dcsm27Port::reset_focus()
 {
     focus_content_ = 0;
-    focus_release_pending_ = focus_release_timed_out_ = safe_focus_restart_ = false;
-    focus_timeout_at_ = 0;
+    focus_release_pending_ = false;
+    focus_retry_at_ = 0;
 }
 
 void Dcsm27Port::end_focus()
@@ -587,62 +516,37 @@ void Dcsm27Port::end_focus()
 
 void Dcsm27Port::stop_remembering(int64_t now_ms)
 {
+    for (auto &kv : contents_)
+        settle_forget(kv.second);
     remembering_ = false;
-    cleared_before_layout_ = false;
     cancel_widget_actions();
-    for (auto &kv : contents_) {
-        Content &c = kv.second;
-        c.hidden = c.released_after_hide = c.released_directly = false;
-        c.safe_expand_retries = 0;
-    }
     dispatch_widget_memory(now_ms);
 }
 
+/* A refused enable is not retried: the next trigger asks again. */
 void Dcsm27Port::dispatch_widget_memory(int64_t now_ms)
 {
-    if (focus_content_ && (focus_release_pending_ || focus_timeout_at_) && now_ms >= focus_timeout_at_) {
-        Content *c = offered(focus_content_);
-        if (!focus_release_pending_ && c)
-            c->restore_retry = can_retry_restore(*c) && now_ms < c->restore_until;
-        if (release_focus()) {
-            const int64_t retry_at = now_ms + kRestoreRetryDelayMs;
-            if (c && c->restore_retry) {
-                c->restore_retry = can_retry_restore(*c) && retry_at < c->restore_until;
-                if (c->restore_retry)
-                    c->restore_at = retry_at;
-            }
+    if (focus_release_pending_ && now_ms >= focus_retry_at_) {
+        if (release_focus())
             reset_focus();
-        } else {
-            if (!focus_release_pending_)
-                focus_release_timed_out_ = true;
-            focus_release_pending_ = true;
-            focus_timeout_at_ = now_ms + kFocusReleaseRetryMs;
-        }
+        else
+            focus_retry_at_ = now_ms + kFocusReleaseRetryMs;
     }
     if (!remembering_)
         return;
     for (auto &kv : contents_) {
         Content &c = kv.second;
-        arm_restore(c, now_ms);
-        if (c.pending_clear_at && now_ms >= c.pending_clear_at) {
-            c.pending_clear_at = 0;
+        if (c.restore_pending && c.phase == Phase::Offered)
+            arm_restore(c, now_ms);
+        if (c.forget_at && now_ms >= c.forget_at) {
             c.not_focused = false;
-            if (selection_is_parked(c))
-                memory_.forget(layout_);
+            settle_forget(c);
         }
         if (!focus_content_ && c.restore_at && now_ms >= c.restore_at) {
             c.restore_at = 0;
-            const bool can_request = c.restore_retry ? can_retry_restore(c) && now_ms < c.restore_until :
-                                                        can_restore(c);
-            if (c.overlay_restore == OverlayRestore::Pending)
-                c.overlay_restore = can_request ? OverlayRestore::Attempted : OverlayRestore::None;
-            c.restore_retry = false;
             std::string why;
-            if (can_request && wire_->focus(kv.first, true, &why)) {
+            if (can_restore(c) && wire_->focus(kv.first, true, &why))
                 focus_content_ = kv.first;
-                focus_release_pending_ = false;
-                focus_timeout_at_ = now_ms + kFocusHoldMs;
-            }
         }
     }
 }

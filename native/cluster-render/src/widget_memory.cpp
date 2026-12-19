@@ -24,7 +24,7 @@ const size_t kMaxEntries = 32;
 }  // namespace
 
 WidgetFileCalls widget_file_calls = {
-    [](char *path) { return ::mkstemps(path, 4); },
+    [](const char *path, int flags, mode_t mode) { return ::open(path, flags, mode); },
     ::write, ::close, ::rename, ::unlink,
 };
 
@@ -86,11 +86,11 @@ void WidgetMemory::forget(uint32_t layout)
 int WidgetMemory::write_selections()
 {
     const WidgetFileCalls &c = widget_file_calls;
-    std::string tmp = path_ + ".XXXXXX.tmp";
+    const std::string tmp = path_ + ".tmp";
     std::string text;
     for (const auto &kv : selections_)
         text += std::to_string(kv.first) + " " + std::to_string(kv.second) + "\n";
-    const int fd = c.make_temp(&tmp[0]);
+    const int fd = c.open_file(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0)
         return errno;
     int err = 0;

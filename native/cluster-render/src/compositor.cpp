@@ -2519,8 +2519,9 @@ void Compositor::fade(int ti, Target &t, int64_t now_ms)
     } else if (t.arr.wanted) {
         t.fade = std::min(1.0f, t.fade + step);
     } else {
-        /* Nothing wants the target: keep drawing the last layers while they
-         * fade, with widget memory still based on active layers. */
+        /* Nothing wants the target: the layers drawn when something last
+         * did stay drawn, and the target wanted, while they fade out.
+         * Remember follows the active layers, not the fading ones. */
         held_scratch_.clear();
         bool fades = false;
         for (uint32_t id : t.last_drawn) {

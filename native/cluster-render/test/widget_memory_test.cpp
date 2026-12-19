@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include <glob.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -44,9 +44,9 @@ int main()
     ok("both layouts read back", read_back.selection(4) == 43204002 && read_back.selection(5) == 43204001);
     const WidgetFileCalls real = widget_file_calls;
     static int writes = 0;
-    widget_file_calls.make_temp = [](char *path) {
+    widget_file_calls.open_file = [](const char *path, int flags, mode_t mode) {
         ++writes;
-        return ::mkstemps(path, 4);
+        return ::open(path, flags, mode);
     };
     widget_file_calls.unlink_file = [](const char *path) {
         ++writes;
@@ -86,7 +86,7 @@ int main()
     cld::log_lines_since(&log_seq, &logs);
     logs.clear();
     const std::string before = read_all(path);
-    widget_file_calls.make_temp = [](char *) {
+    widget_file_calls.open_file = [](const char *, int, mode_t) {
         errno = EROFS;
         return -1;
     };
@@ -99,11 +99,8 @@ int main()
     from_text.remember(4, 43204004);
     from_text.remember(5, 43204006);
     cld::log_lines_since(&log_seq, &logs);
-    glob_t files{};
-    const int found = glob((path + ".*.tmp").c_str(), 0, nullptr, &files);
-    globfree(&files);
     ok("short writes warn once, preserve the old file and remove the temporary file",
-       logs.size() == 1 && read_all(path) == before && found == GLOB_NOMATCH);
+       logs.size() == 1 && read_all(path) == before && access((path + ".tmp").c_str(), F_OK) == -1);
 
     widget_file_calls = real;
     widget_file_calls.write_file = [](int, const void *, size_t) -> ssize_t {

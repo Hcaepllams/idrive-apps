@@ -98,7 +98,8 @@ public:
     void on_release(uint64_t content, int64_t now_ms);
     void on_stop_accepted(uint64_t content, int64_t now_ms);
     void on_focus_status(uint64_t content, WidgetFocusStatus status, int64_t now_ms);
-    /* Cancel all memory work before draining the stopping offers. */
+    /* Ends all memory work, a pending forget committed, before draining the
+     * stopping offers. */
     void stop_remembering(int64_t now_ms);
     /* Delivers the answers to this pass's requests (after the slot
      * manager's tick, before the next one). */
@@ -112,10 +113,11 @@ public:
     /* No content offered or stopping and no answer or stop to deliver:
      * the provider has no event of ours to dispatch. */
     bool idle() const { return contents_.empty() && answers_.empty() && stopped_.empty(); }
-    /* An answer, offer transition or widget focus timer still needs dispatch. */
+    /* A content is waiting to be shown or stopped, has an undelivered
+     * answer, or its focus request is still to be disabled. */
     bool transitioning() const
     {
-        if (!answers_.empty() || !stopped_.empty() || focus_release_pending_ || focus_timeout_at_)
+        if (!answers_.empty() || !stopped_.empty() || focus_release_pending_)
             return true;
         for (const auto &kv : contents_)
             if (kv.second.phase != Phase::Shown)
@@ -130,23 +132,16 @@ public:
 
 private:
     enum class Phase { Offered, Shown, Stopping };
-    enum class OverlayRestore { None, Pending, Attempted };
     struct Content {
         TargetSpec spec;
         Phase phase = Phase::Offered;
         ContentArea area;   /* as last logged */
-        bool safe_in_layout = false;
         bool remember = false;
-        bool restore_pending = false;   /* arm when the layout is known and this widget is parked */
-        OverlayRestore overlay_restore = OverlayRestore::None;
         bool shown_in_layout = false;
-        bool not_focused = false;
         bool hidden = false;
-        bool released_after_hide = false;
-        bool released_directly = false;
-        bool restore_retry = false;
-        int64_t restore_at = 0, restore_until = 0, pending_clear_at = 0;
-        unsigned safe_expand_retries = 0;
+        bool not_focused = false;       /* NotFocused while shown: a release from Shown forgets it */
+        bool restore_pending = false;   /* restored once parked */
+        int64_t restore_at = 0, forget_at = 0;
     };
     struct Answer {
         uint64_t scene = 0;
@@ -158,19 +153,18 @@ private:
     bool offer(Content &c);
     /* The content's target while its offer stands; null otherwise. */
     Content *offered(uint64_t content);
+    /* The saved widget of the current layout while it is offered. */
+    Content *pick();
+    void drop(std::map<uint64_t, Content>::iterator it);
     void reset_layout_if_idle();
     void park(Content &c, int64_t now_ms);
     void begin_layout(uint32_t layout, int64_t now_ms);
     void arm_restore(Content &c, int64_t now_ms);
-    void arm_overlay_restore(Content &c, int64_t now_ms);
-    void arm_layout_restore(int64_t now_ms);
     void record_selection(uint64_t content);
     void queue_focus_release();
     bool static_focus_active() const;
-    bool selection_is_parked(const Content &c) const;
-    bool can_restore(const Content &c) const;
-    bool can_retry_restore(const Content &c) const;
-    void arm_clear(Content &c, int64_t now_ms);
+    bool can_restore(const Content &c);
+    void settle_forget(Content &c);
     void cancel_content_timers(Content &c);
     void cancel_pending_timers();
     void cancel_widget_actions();
@@ -188,9 +182,9 @@ private:
     bool cleared_before_layout_ = false;
     uint64_t focus_content_ = 0;
     bool focus_release_pending_ = false;
-    bool focus_release_timed_out_ = false;
-    bool safe_focus_restart_ = false;
-    int64_t focus_timeout_at_ = 0;
+    int64_t focus_retry_at_ = 0;
+    /* A static-focus pop-up interrupted the pick: restore it once the last one ends. */
+    bool popup_interrupted_ = false;
     SlotManager *manager_ = nullptr;
     bool up_ = false;
     std::map<uint64_t, Content> contents_;   /* by content id */

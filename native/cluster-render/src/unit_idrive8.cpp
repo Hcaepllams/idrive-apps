@@ -163,7 +163,7 @@ private:
     const cld::Config &cfg_;
 };
 
-/* The provider's events, to the port. */
+/* The provider's events, to the port; the status messages logged. */
 class Events : public ramses::IDcsmProviderEventHandlerExtended {
 public:
     explicit Events(Dcsm27Port &port) : port_(port) {}

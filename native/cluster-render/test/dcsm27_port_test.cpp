@@ -11,6 +11,7 @@
  * own ways; the framework going away forgets everything. */
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
@@ -349,7 +350,7 @@ static void gone()
 }
 
 static const uint64_t kHud = 43204012;
-static const uint64_t kOtherWidget = 43204002, kPopUp = 43204003;
+static const uint64_t kOtherWidget = 43204002, kPopUp = 43204003, kPopUp2 = 43204004;
 static std::string selection_path;
 
 struct MemoryRig {
@@ -383,6 +384,14 @@ struct MemoryRig {
         port.on_size(content, a, now);
     }
 
+    /* The unit's loop up to t: a dispatch after the last events, then every 10 ms. */
+    void run(int64_t t)
+    {
+        port.dispatch(now);
+        while (now < t)
+            port.dispatch(now = std::min<int64_t>(t, now + 10));
+    }
+
     void safe_height(uint32_t height, int64_t now)
     {
         ContentArea a;
@@ -400,6 +409,17 @@ static void seed_selection()
 }
 
 static uint64_t saved(uint32_t layout = 4) { return WidgetMemory(selection_path).selection(layout); }
+
+static int64_t at(int h, int m, int s, int ms) { return ((h * 60 + m) * 60 + s) * 1000LL + ms; }
+
+static TargetSpec popup_spec(uint64_t content)
+{
+    TargetSpec t;
+    t.content = t.scene_id = content;
+    t.slot = 43100301;
+    t.static_focus = true;
+    return t;
+}
 
 static void cold_restore()
 {
@@ -420,11 +440,8 @@ static void cold_restore()
     r.port.dispatch(410);
     r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, 600);
     r.port.dispatch(3400);
-    ok("transient NotFocused and the original timeout preserve the shown widget and its selection",
+    ok("a transient NotFocused keeps the shown widget's request and its selection",
        calls_are("") && saved() == kWidget);
-    r.port.on_hide(kWidget, 3500);
-    r.port.dispatch(3500);
-    ok("hiding the restored widget releases its focus immediately", calls_are("unfocus 43204001"));
     r.size(kWidget, 4, 3510);
     r.port.dispatch(3900);
     ok("repeated size updates in the same layout do not request focus again", calls_are(""));
@@ -738,7 +755,8 @@ static void late_offer_restores_selection()
     blocked.port.on_show(kPopUp, 520);
     blocked.port.release(popup);
     blocked.port.on_stop_accepted(popup.content, 700);
-    blocked.port.dispatch(800);
+    blocked.port.dispatch(700);
+    blocked.port.dispatch(999);
     ok("a late offer waits for the pop-up's stop and the restore delay", calls_are("stop 43204003"));
     blocked.port.dispatch(1000);
     ok("a restore blocked by a pop-up runs once it has stopped", calls_are("focus 43204001"));
@@ -807,11 +825,11 @@ static void layer_hide_during_deselect()
         if (hide_layer)
             r.m.want(1, true, false, true, true, false, false);   /* fade still wants the offer */
         r.port.dispatch(r.now + 1999);
-        ok("the debounce leaves layout 4 saved before its deadline", saved(4) == kWidget);
+        ok(hide_layer ? "layer hidden 5 ms after a deselection release clears layout 4 at once"
+                      : "the debounce leaves layout 4 saved before its deadline",
+           saved(4) == (hide_layer ? 0 : kWidget));
         r.port.dispatch(r.now + 3005);
-        ok(hide_layer ? "layer hidden 5 ms after a deselection release preserves layout 4"
-                      : "layer still active after a deselection release clears layout 4",
-           saved(4) == (hide_layer ? kWidget : 0));
+        ok("a deselection release clears layout 4", saved(4) == 0);
         calls.clear();
     }
 
@@ -826,9 +844,21 @@ static void layer_hide_during_deselect()
     r.port.dispatch(330);
     r.port.dispatch(335);
     r.port.set_remember(kWidget, false);
+    ok("opt-out 5 ms after a deselection release clears the selection at once", saved() == 0);
     r.port.dispatch(3335);
-    ok("opt-out 5 ms after a deselection release preserves the selection and cancels focus work",
-       calls_are("focus 43204001; unfocus 43204001") && saved() == kWidget && r.port.wake_in_ms(3335) == -1);
+    ok("and cancels focus work", calls_are("focus 43204001; unfocus 43204001") && r.port.wake_in_ms(3335) == -1);
+
+    seed_selection();
+    MemoryRig s;
+    s.offer(kWidget);
+    s.size(kWidget, 4, 10);
+    s.port.dispatch(310);
+    s.port.on_show(kWidget, 320);
+    s.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 325);
+    s.port.on_release(kWidget, 330);
+    s.port.dispatch(330);
+    s.port.on_availability(false, 340);
+    ok("DCSM lost 10 ms after a deselection release clears the selection", saved() == 0);
 }
 
 static void temporary_hide_returns()
@@ -857,146 +887,6 @@ static void temporary_hide_returns()
     ok("a direct release after a temporary hide clears the selection after 2 s", saved() == 0 && calls_are(""));
 }
 
-static void hide_then_release_at_shutdown()
-{
-    seed_selection();
-    MemoryRig r;
-    r.offer(kWidget);
-    r.size(kWidget, 4, 10);
-    r.port.on_show(kWidget, 20);
-    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 100);
-    r.port.on_hide(kWidget, 120);
-    r.port.dispatch(8120);
-    r.port.on_release(kWidget, 8120);
-    r.port.dispatch(8420);
-    r.port.dispatch(11420);
-    r.port.dispatch(22120);
-    ok("the selection is still saved 14 s after a release that followed a hide",
-       saved() == kWidget && calls_are("focus 43204001; unfocus 43204001"));
-    r.port.set_remember(kWidget, false);
-    r.port.dispatch(52120);
-    ok("opting out at shutdown preserves the selection without a clear timer",
-       saved() == kWidget && calls_are("") && r.port.wake_in_ms(52120) == -1);
-}
-
-static void hide_then_release_without_shutdown()
-{
-    for (const bool release_first : {false, true}) {
-        seed_selection();
-        MemoryRig r;
-        r.offer(kWidget);
-        r.size(kWidget, 4, 10);
-        r.port.on_show(kWidget, 20);
-        if (!release_first)
-            r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 100);
-        r.port.on_hide(kWidget, 120);
-        r.port.dispatch(8120);
-        ok("the selection is saved just before formal release", saved() == kWidget && calls_are(""));
-        r.port.on_release(kWidget, 8120);
-        if (release_first)
-            r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 8130);
-        ok("either order of hidden release and NotFocused schedules the same restore", r.port.wake_in_ms(8130) == 290);
-        r.port.dispatch(8420);
-        r.port.dispatch(11420);
-        ok("a hidden release makes one bounded focus request", calls_are("focus 43204001; unfocus 43204001"));
-        for (const int64_t at : {28131, 68131}) {
-            r.port.dispatch(at);
-            ok("a hidden release preserves the selection and leaves focus with the cluster",
-               saved() == kWidget && calls_are("") && r.port.wake_in_ms(at) == -1);
-        }
-        r.port.on_show(kWidget, 68200);
-        r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 68300);
-        r.port.on_release(kWidget, 69500);
-        r.port.dispatch(71499);
-        ok("the next direct release starts a 2 s clear timer",
-           saved() == kWidget && r.port.wake_in_ms(71499) == 1);
-        r.port.dispatch(71500);
-        ok("the next direct release clears the selection without requesting focus", saved() == 0 && calls_are(""));
-    }
-}
-
-static void hidden_release_after_focus_change()
-{
-    for (const auto status : {WidgetFocusStatus::Unknown, WidgetFocusStatus::Focused}) {
-        seed_selection();
-        MemoryRig r;
-        r.offer(kWidget);
-        r.size(kWidget, 4, 10);
-        r.port.on_show(kWidget, 20);
-        r.port.on_hide(kWidget, 30);
-        r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 100);
-        r.port.on_focus_status(kWidget, status, 200);
-        r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 300);
-        ok("focus changes while hidden leave the selection without a timer", r.port.wake_in_ms(300) == -1);
-        r.port.on_release(kWidget, 8030);
-        r.port.on_focus_status(kWidget, status, 8100);
-        r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 8200);
-        ok("renewed NotFocused after a hidden release leaves the restore deadline unchanged",
-           r.port.wake_in_ms(8200) == 130);
-        r.port.dispatch(8330);
-        r.port.dispatch(11330);
-        r.port.dispatch(69000);
-        ok("focus changes across a hidden release preserve the selection after one request",
-           saved() == kWidget && calls_are("focus 43204001; unfocus 43204001"));
-    }
-}
-
-static void static_popup_during_hide()
-{
-    for (const bool released : {false, true}) {
-        seed_selection();
-        MemoryRig r;
-        r.offer(kWidget);
-        r.size(kWidget, 4, 10);
-        r.port.on_show(kWidget, 20);
-        r.port.on_hide(kWidget, 30);
-        if (released)
-            r.port.on_release(kWidget, 40);
-        r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 45);
-        r.now = 50;
-        const TargetSpec popup = r.offer(kPopUp, false, true);
-        r.port.on_show(kPopUp, 60);
-        r.port.release(popup);
-        r.port.on_stop_accepted(kPopUp, 70);
-        r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 100);
-        r.port.dispatch(2100);
-        ok(released ? "a static pop-up keeps a hidden release protected"
-                    : "a static pop-up leaves a hidden widget waiting for release",
-           saved() == kWidget && r.port.wake_in_ms(2100) == -1 && calls_are("stop 43204003"));
-        r.port.dispatch(62000);
-        ok("the selection survives the pop-up without requesting focus", saved() == kWidget && calls_are(""));
-    }
-}
-
-static void hide_before_first_layout()
-{
-    for (const bool release_first : {false, true}) {
-        unlink(selection_path.c_str());
-        MemoryRig r;
-        r.offer(kWidget);
-        r.port.on_show(kWidget, 10);
-        r.port.on_hide(kWidget, 20);
-        if (release_first)
-            r.port.on_release(kWidget, 8020);
-        const int64_t layout_at = release_first ? 8030 : 30;
-        r.size(kWidget, 4, layout_at);
-        r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, layout_at + 10);
-        r.port.dispatch(layout_at + 300);
-        ok("first layout remembers a widget covered by the system without requesting focus",
-           saved() == kWidget && calls_are("") && r.port.wake_in_ms(layout_at + 300) == -1);
-        if (!release_first) {
-            r.port.on_release(kWidget, 8020);
-            r.port.dispatch(8320);
-        }
-        r.port.dispatch(11320);
-        ok("only a release with a known layout restores the covered widget",
-           calls_are(release_first ? "" : "focus 43204001; unfocus 43204001"));
-        r.port.dispatch(69000);
-        ok("a hidden release around the first layout preserves the selection without a clear timer",
-           saved() == kWidget && calls_are("") && r.port.wake_in_ms(69000) == -1);
-    }
-}
-
 static void shown_not_focused_then_release_clears_selection()
 {
     seed_selection();
@@ -1018,26 +908,6 @@ static void shown_not_focused_then_release_clears_selection()
     ok("a direct release clears the selection at the 2 s deadline", saved() == 0 && calls_are(""));
 }
 
-static void shutdown_release_then_not_focused_keeps_selection()
-{
-    seed_selection();
-    MemoryRig r;
-    r.offer(kWidget);
-    r.size(kWidget, 4, 10);
-    r.safe_height(426, 15);
-    r.port.on_show(kWidget, 20);
-    r.port.on_release(kWidget, 100);
-    r.safe_height(570, 105);
-    ok("safe expansion after a direct release does not arm a restore", r.port.wake_in_ms(105) == -1);
-    // The layer stays opted in while KOMBI parks the widget at shutdown.
-    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 114);
-    ok("NotFocused 14 ms after shutdown release does not start a clear timer", r.port.wake_in_ms(114) == -1);
-    r.port.dispatch(2114);
-    r.port.dispatch(30000);
-    ok("shutdown release preserves the selection with the layer still opted in",
-       saved() == kWidget && r.port.wake_in_ms(30000) == -1 && calls_are(""));
-}
-
 static void static_focus()
 {
     seed_selection();
@@ -1046,8 +916,6 @@ static void static_focus()
     r.size(kWidget, 4, 10);
     r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 20);
     const TargetSpec popup = r.offer(kPopUp, false, true);
-    r.safe_height(426, 30);
-    r.safe_height(570, 40);
     r.port.dispatch(400);
     ok("an offered pop-up cancels a pending widget restore", calls_are(""));
     r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 410);
@@ -1057,6 +925,7 @@ static void static_focus()
     r.port.release(popup);
     r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 2230);
     r.port.on_stop_accepted(popup.content, 2240);
+    r.port.dispatch(2240);
     r.port.dispatch(2539);
     ok("NotFocused while the pop-up is stopping preserves the selection after its stop is accepted",
        saved() == kWidget && calls_are("stop 43204003"));
@@ -1128,6 +997,7 @@ static void layout_during_popup()
     ok("the first widget layout cannot restore through a static-focus pop-up", calls_are(""));
     r.port.release(popup);
     r.port.on_stop_accepted(kPopUp, 550);
+    r.port.dispatch(550);
     r.port.dispatch(850);
     ok("the first layout still restores after the pop-up ends", calls_are("stop 43204003; focus 43204001"));
 }
@@ -1199,8 +1069,13 @@ static void live_remember()
     r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 30);
     r.port.on_release(kWidget, 40);
     r.port.set_remember(kWidget, false);
+    ok("opting out during a pending clear clears the widget at once", saved() == 0);
     r.port.dispatch(3000);
-    ok("opting out cancels a pending clear", saved() == kWidget && calls_are(""));
+    r.port.on_show(kWidget, 3010);
+    r.port.set_remember(kWidget, true);
+    r.port.on_release(kWidget, 3020);
+    r.port.set_remember(kWidget, false);
+    ok("a release without NotFocused keeps the widget saved through an opt-out", saved() == kWidget && calls_are(""));
 
     r.port.set_remember(kWidget, true);
     r.port.dispatch(3100);
@@ -1289,40 +1164,9 @@ static void restore_waits_for_release()
     ok("the due restore runs as soon as release succeeds", calls_are("unfocus 43204001; focus 43204002"));
 }
 
-static void bounded_focus()
+static void release_retries()
 {
     seed_selection();
-    MemoryRig r;
-    const TargetSpec t = r.offer(kWidget);
-    r.size(kWidget, 4, 10);
-    r.port.dispatch(310);
-    ok("a parked widget can receive a restore request", calls_are("focus 43204001"));
-    r.port.dispatch(3309);
-    ok("a restore that has not shown is held for up to 3 s", calls_are(""));
-    r.wire.refuse_unfocus = true;
-    r.port.dispatch(3310);
-    r.port.dispatch(3329);
-    ok("a failed release waits 20 ms", calls_are("unfocus 43204001"));
-    r.port.dispatch(3330);
-    r.port.dispatch(3350);
-    ok("a refused release keeps retrying while offered", calls_are("unfocus 43204001; unfocus 43204001"));
-    r.wire.refuse_unfocus = false;
-    r.port.dispatch(3370);
-    r.port.dispatch(5369);
-    ok("release retries stop on success and start the restore cooldown", calls_are("unfocus 43204001"));
-    r.port.dispatch(5370);
-    ok("the restore retries once the release cooldown ends", calls_are("focus 43204001"));
-    r.port.dispatch(8370);
-    ok("a retry also releases after 3 s without show", calls_are("unfocus 43204001"));
-    r.port.release(t);
-    r.port.on_size(kWidget, ContentArea{}, 10010);
-    r.size(kWidget, 5, 10020);
-    r.size(kWidget, 4, 10030);
-    r.port.dispatch(11000);
-    ok("a stopping widget never asks for focus again", calls_are("stop 43204001"));
-    r.port.on_stop_accepted(kWidget, 11010);
-    ok("stopping and accepting the stop preserve the selection", saved() == kWidget);
-
     MemoryRig draining;
     const TargetSpec held = draining.offer(kWidget);
     draining.size(kWidget, 4, 10);
@@ -1346,246 +1190,6 @@ static void bounded_focus()
     ok("stopping before the restore delay cancels the pending request", calls_are("stop 43204001"));
 }
 
-static void show_after_refused_timeout_release()
-{
-    enum class Cancel { None, Layout, PopUp, OptOut };
-    for (Cancel cancel : {Cancel::None, Cancel::Layout, Cancel::PopUp, Cancel::OptOut}) {
-        seed_selection();
-        if (cancel == Cancel::Layout)
-            WidgetMemory(selection_path).remember(5, kWidget);
-        MemoryRig r;
-        r.offer(kWidget);
-        r.size(kWidget, 4, 10);
-        r.port.dispatch(310);
-        r.wire.refuse_unfocus = true;
-        r.port.dispatch(3310);
-        ok("the focus timeout attempts release and schedules a retry on refusal",
-           calls_are("focus 43204001; unfocus 43204001") && r.port.wake_in_ms(3310) == 20);
-
-        switch (cancel) {
-        case Cancel::None: break;
-        case Cancel::Layout: r.size(kWidget, 5, 3315); break;
-        case Cancel::PopUp: r.offer(kPopUp, false, true); break;
-        case Cancel::OptOut: r.port.set_remember(kWidget, false); break;
-        }
-        r.port.on_show(kWidget, 3316);
-        r.wire.refuse_unfocus = false;
-        r.port.dispatch(3330);
-        r.port.dispatch(6000);
-        if (cancel == Cancel::None)
-            ok("show after a refused timeout release keeps focus and cancels the retry",
-               calls_are("") && r.port.wake_in_ms(6000) == -1);
-        else
-            ok("show after an explicit cancellation lets the focus release retry finish",
-               calls_are("unfocus 43204001"));
-    }
-}
-
-static void delayed_wake_restore()
-{
-    seed_selection();
-    MemoryRig r;
-    r.offer(kWidget);
-    r.size(kWidget, 4, 10);
-    ok("the first restore timer wakes the loop at 300 ms", r.port.wake_in_ms(309) == 1);
-    r.port.dispatch(310);
-    ok("the first focus request times out at 3 s",
-       calls_are("focus 43204001") && r.port.wake_in_ms(3309) == 1);
-    r.port.dispatch(3310);
-    r.port.dispatch(5309);
-    ok("timeout releases focus and waits 2 s before the next request",
-       calls_are("unfocus 43204001") && r.port.wake_in_ms(5309) == 1);
-    r.port.dispatch(5310);
-    r.port.dispatch(8310);
-    r.port.dispatch(10310);
-    ok("the third attempt is still available at the end of a 10 s startup popup",
-       calls_are("focus 43204001; unfocus 43204001; focus 43204001"));
-    r.port.on_show(kWidget, 10320);
-    r.port.dispatch(30010);
-    ok("show ends the restore timers and keeps focus held",
-       calls_are("") && r.port.wake_in_ms(30010) == -1 && saved() == kWidget);
-}
-
-static void restore_window_expires()
-{
-    seed_selection();
-    MemoryRig r;
-    r.offer(kWidget);
-    r.size(kWidget, 4, 10);
-    for (int now = 310; now < 20010; now += 5000) {
-        r.port.dispatch(now);
-        ok("a restore request starts within the window", calls_are("focus 43204001"));
-        r.port.dispatch(now + 3000);
-        ok("each request releases after 3 s", calls_are("unfocus 43204001"));
-    }
-    r.port.dispatch(20310);
-    r.port.dispatch(30310);
-    ok("an expired restore keeps the saved layout and has no pending timer",
-       calls_are("") && saved() == kWidget && r.port.wake_in_ms(30310) == -1);
-}
-
-static void release_before_first_show()
-{
-    for (const int64_t release_at : {320, 18010}) {
-        seed_selection();
-        MemoryRig r;
-        r.offer(kWidget);
-        r.size(kWidget, 4, 10);
-        r.port.dispatch(release_at - 10);
-        ok("a saved widget requests focus before its first show", calls_are("focus 43204001"));
-        r.port.on_release(kWidget, release_at);
-        r.port.dispatch(release_at);
-        ok("release before first show drops the held focus request", calls_are("unfocus 43204001"));
-        r.port.dispatch(release_at + 1999);
-        ok("release before first show respects the 2 s cooldown", calls_are(""));
-        r.port.dispatch(release_at + 2000);
-        if (release_at == 320)
-            ok("release before first show retries within the restore window", calls_are("focus 43204001"));
-        else
-            ok("the cooldown cannot schedule a retry at the end of the restore window",
-               calls_are("") && r.port.wake_in_ms(release_at + 2000) == -1);
-    }
-}
-
-static void safe_area_restore()
-{
-    for (const bool show : {true, false}) {
-        seed_selection();
-        MemoryRig r;
-        r.offer(kWidget);
-        r.size(kWidget, 4, 10);
-        r.safe_height(426, 20);
-        for (int now = 310; now < 20010; now += 5000) {
-            r.port.dispatch(now);
-            r.port.dispatch(now + 3000);
-        }
-        calls.clear();
-        r.port.dispatch(25000);
-        ok("the normal restore window is already over", calls_are(""));
-        r.safe_height(570, 25010);
-        r.port.dispatch(25309);
-        ok("safe-area expansion waits 300 ms", calls_are("") && r.port.wake_in_ms(25309) == 1);
-        r.port.dispatch(25310);
-        ok("safe-area expansion requests focus after the window", calls_are("focus 43204001"));
-        if (show) {
-            r.safe_height(426, 25311);
-            r.safe_height(570, 25320);
-            r.port.on_show(kWidget, 25320);
-            r.port.dispatch(30000);
-            ok("show in the same dispatch as an expansion keeps the focus request and selection",
-               calls_are("") && saved() == kWidget);
-        } else {
-            for (int now : {25400, 25800, 26200}) {
-                r.safe_height(426, now - 10);
-                r.safe_height(570, now);
-                r.port.dispatch(now);
-                r.port.dispatch(now + 300);
-                ok("only the first three expansions can restart focus",
-                   calls_are(now == 26200 ? "" : "unfocus 43204001; focus 43204001"));
-            }
-            r.port.dispatch(29099);
-            ok("the final focus request is held until its deadline", calls_are(""));
-            r.port.dispatch(29100);
-            r.port.dispatch(32000);
-            ok("the final expansion attempt releases after 3 s without retrying",
-               calls_are("unfocus 43204001") && saved() == kWidget);
-        }
-    }
-}
-
-static void unseen_restore_requires_same_layout_safe_area()
-{
-    seed_selection();
-    MemoryRig r;
-    r.offer(kWidget);
-    ContentArea safe;
-    safe.has_layout = safe.has_safe = true;
-    safe.layout = 5;
-    safe.safe.w = 612;
-    safe.safe.h = 527;
-    r.port.on_size(kWidget, safe, 10);
-    r.port.on_layout(kWidget, 4, 20);
-    r.port.dispatch(320);
-    ok("the new layout requests focus for its saved widget", calls_are("focus 43204001"));
-
-    safe.layout = 4;
-    safe.safe.w = 630;
-    safe.safe.h = 570;
-    r.port.on_size(kWidget, safe, 330);
-    r.port.dispatch(330);
-    r.port.dispatch(630);
-    ok("the first safe-area sample in the new layout keeps the unseen widget's focus request",
-       calls_are("") && r.port.wake_in_ms(630) == 2690);
-}
-
-static const int64_t kOverlayReleaseAt = 9100;
-static const int64_t kOverlayRestoreAt = kOverlayReleaseAt + 300;
-
-static void release_widget_under_system_overlay(MemoryRig &r, bool strip = false)
-{
-    r.offer(kWidget);
-    r.port.on_layout(kWidget, 4, 10);
-    if (strip)
-        r.safe_height(570, 10);
-    r.port.dispatch(310);
-    r.port.on_show(kWidget, 320);
-    ok("the remembered widget is shown with focus before ignition", calls_are("focus 43204001"));
-
-    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 1000);
-    r.port.on_hide(kWidget, 1000);
-    r.port.dispatch(1000);
-    ok("the widget yields focus as soon as the system hides it", calls_are("unfocus 43204001") &&
-                                                               r.port.wake_in_ms(1000) == -1);
-    if (strip)
-        r.safe_height(426, 1001);
-    r.port.on_release(kWidget, kOverlayReleaseAt);
-    r.port.dispatch(kOverlayReleaseAt);
-    ok("release after 8.1 s preserves the selection and schedules recall in 300 ms",
-       calls_are("") && saved() == kWidget && r.port.wake_in_ms(kOverlayReleaseAt) == 300);
-}
-
-static void restore_after_system_overlay()
-{
-    enum class Result { Shown, TimedOut, ShownAfterRefusedUnfocus };
-    for (Result result : {Result::Shown, Result::TimedOut, Result::ShownAfterRefusedUnfocus}) {
-        seed_selection();
-        MemoryRig r;
-        release_widget_under_system_overlay(r);
-        r.port.dispatch(kOverlayRestoreAt - 1);
-        ok("a hidden release without a size report waits 300 ms",
-           calls_are("") && r.port.wake_in_ms(kOverlayRestoreAt - 1) == 1);
-        r.port.dispatch(kOverlayRestoreAt);
-        ok("a hidden release requests focus without a safe-area change", calls_are("focus 43204001"));
-
-        const int64_t timeout_at = kOverlayRestoreAt + 3000;
-        if (result == Result::Shown) {
-            r.port.on_show(kWidget, kOverlayRestoreAt + 10);
-        } else {
-            r.port.dispatch(timeout_at - 1);
-            ok("the single restore has a 3 s hold", calls_are("") && r.port.wake_in_ms(timeout_at - 1) == 1);
-            r.wire.refuse_unfocus = result == Result::ShownAfterRefusedUnfocus;
-            r.port.dispatch(timeout_at);
-            ok("the single restore releases its request at 3 s", calls_are("unfocus 43204001"));
-            if (result == Result::ShownAfterRefusedUnfocus) {
-                r.port.on_show(kWidget, timeout_at + 10);
-                r.wire.refuse_unfocus = false;
-            } else {
-                r.port.dispatch(timeout_at + 2000);
-                ok("the normal retry deadline sends no second request",
-                   calls_are("") && r.port.wake_in_ms(timeout_at + 2000) == -1);
-            }
-        }
-        r.port.dispatch(40000);
-        ok("the single restore leaves no timer and preserves the saved selection",
-           calls_are("") && r.port.wake_in_ms(40000) == -1 && saved() == kWidget);
-        if (result != Result::TimedOut) {
-            r.port.on_hide(kWidget, 40010);
-            r.port.dispatch(40010);
-            ok("a restored widget keeps its request until the next hide", calls_are("unfocus 43204001"));
-        }
-    }
-}
-
 static void overlay_restore_waits_for_unfocus()
 {
     seed_selection();
@@ -1606,153 +1210,374 @@ static void overlay_restore_waits_for_unfocus()
     r.wire.refuse_unfocus = false;
     r.port.dispatch(1321);
     ok("the overdue request runs as soon as the old request clears",
-       calls_are("unfocus 43204001; focus 43204001") && r.port.wake_in_ms(1321) == 3000);
+       calls_are("unfocus 43204001; focus 43204001") && r.port.wake_in_ms(1321) == -1);
 }
 
-static void overlay_safe_expansion_fallback(bool refused)
+/* The car logs in idrive-apps#327 (G87, 23w50.3-1-4), replayed in their
+ * order and timing. Dec 15: a wake restore, then the seat-belt diagram and
+ * a Check Control message cover the shown widget. */
+static void car_wake_and_system_overlays()
 {
     seed_selection();
     MemoryRig r;
-    release_widget_under_system_overlay(r, true);
-    r.wire.refuse_focus = refused;
-    r.port.dispatch(kOverlayRestoreAt);
-    r.wire.refuse_focus = false;
-    ok("a top strip does not delay the first request", calls_are("focus 43204001"));
-    if (refused)
-        ok("a refused request leaves no focus timer", r.port.wake_in_ms(kOverlayRestoreAt) == -1);
-    const int64_t timeout_at = kOverlayRestoreAt + 3000;
-    r.port.dispatch(timeout_at);
-    ok("a long overlay exhausts the first request without a retry timer",
-       calls_are(refused ? "" : "unfocus 43204001") && r.port.wake_in_ms(timeout_at) == -1);
-    r.safe_height(570, 24000);
-    r.port.dispatch(24299);
-    ok("the later safe expansion waits 300 ms", calls_are("") && r.port.wake_in_ms(24299) == 1);
-    r.port.dispatch(24300);
-    ok("the expansion starts one fallback request", calls_are("focus 43204001"));
-    r.port.dispatch(27300);
-    ok("the fallback expires after 3 s", calls_are("unfocus 43204001"));
-    r.safe_height(426, 27400);
-    r.safe_height(570, 27500);
-    r.port.dispatch(27800);
-    r.port.dispatch(40000);
-    ok("the consumed fallback cannot run again",
-       calls_are("") && saved() == kWidget && r.port.wake_in_ms(40000) == -1);
+    r.now = at(14, 41, 25, 791);
+    r.offer(kWidget);
+    r.run(at(14, 41, 25, 814));
+    r.size(kWidget, 4, r.now);
+    r.run(at(14, 41, 26, 113));
+    ok("wake: nothing requested before 300 ms after the first widget layout report", calls_are(""));
+    r.run(at(14, 41, 26, 114));
+    ok("wake: the saved widget requested 300 ms after the report", calls_are("focus 43204001"));
+    r.run(at(14, 41, 26, 268));
+    r.port.on_ready_requested(kWidget, r.now);
+    r.run(at(14, 41, 26, 775));
+    r.port.on_show(kWidget, r.now);
+    r.run(at(14, 41, 26, 819));
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, r.now);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, r.now);
+    r.run(at(14, 41, 49, 443));
+    ok("wake: shown with the request held", calls_are("ready 43204001") && saved() == kWidget);
+
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, r.now);
+    r.run(at(14, 41, 49, 464));
+    r.port.on_hide(kWidget, r.now);
+    r.run(at(14, 41, 57, 515));
+    ok("seat belt: the request held while hidden", calls_are(""));
+    r.port.on_release(kWidget, r.now);
+    r.run(at(14, 41, 57, 814));
+    ok("seat belt: the release while hidden disables the request", calls_are("unfocus 43204001"));
+    r.run(at(14, 41, 57, 815));
+    ok("seat belt: one request 300 ms after the release", calls_are("focus 43204001"));
+    r.run(at(14, 41, 57, 937));
+    r.port.on_ready_requested(kWidget, r.now);
+    r.run(at(14, 41, 58, 373));
+    r.port.on_show(kWidget, r.now);
+    r.run(at(14, 41, 58, 446));
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, r.now);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, r.now);
+
+    r.run(at(14, 43, 29, 700));
+    r.safe_height(426, r.now);
+    r.run(at(14, 43, 31, 987));
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, r.now);
+    r.run(at(14, 43, 32, 7));
+    r.port.on_hide(kWidget, r.now);
+    r.run(at(14, 43, 40, 135));
+    ok("Check Control: the request held while hidden", calls_are("ready 43204001"));
+    r.port.on_release(kWidget, r.now);
+    r.run(at(14, 43, 40, 434));
+    ok("Check Control: the release while hidden disables the request", calls_are("unfocus 43204001"));
+    r.run(at(14, 43, 40, 435));
+    ok("Check Control: one request 300 ms after the release", calls_are("focus 43204001"));
+    r.run(at(14, 43, 40, 584));
+    r.port.on_ready_requested(kWidget, r.now);
+    r.run(at(14, 43, 40, 932));
+    r.port.on_show(kWidget, r.now);
+    r.run(at(14, 43, 40, 954));
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, r.now);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, r.now);
+    r.run(at(14, 43, 41, 764));
+    r.safe_height(570, r.now);
+    r.run(at(14, 44, 41, 764));
+    ok("system overlays: shown again with the request held, the pick kept",
+       calls_are("ready 43204001") && saved() == kWidget);
 }
 
-static void cancel_system_overlay_restore()
+/* Power-down after the widget was restored and shown: Dec 15 (final build),
+ * where the layer opts out 20 ms before the cluster's release, and Dec 11,
+ * where it stays opted in. NotFocused comes after the release. */
+static void car_power_down()
 {
-    enum class Cancel { OptOut, Layout, PopUp, Hide, Release };
-    for (bool holding : {false, true}) {
-        for (Cancel cancel : {Cancel::OptOut, Cancel::Layout, Cancel::PopUp, Cancel::Hide, Cancel::Release}) {
-            seed_selection();
-            MemoryRig r;
-            release_widget_under_system_overlay(r);
-            const int64_t cancel_at = holding ? kOverlayRestoreAt + 10 : kOverlayReleaseAt + 10;
-            r.port.dispatch(cancel_at);
-            ok("focus starts only after the overlay restore delay", calls_are(holding ? "focus 43204001" : ""));
-            switch (cancel) {
-            case Cancel::OptOut: r.port.set_remember(kWidget, false); break;
-            case Cancel::Layout: r.size(kWidget, 5, cancel_at); break;
-            case Cancel::PopUp: {
-                TargetSpec popup;
-                popup.content = popup.scene_id = kPopUp;
-                popup.slot = 43100301;
-                popup.static_focus = true;
-                r.port.request(popup);
-                ok("a static-focus pop-up is offered", calls_are("offer 43204003 in 43100301"));
-                break;
-            }
-            case Cancel::Hide: r.port.on_hide(kWidget, cancel_at); break;
-            case Cancel::Release: r.port.on_release(kWidget, cancel_at); break;
-            }
-            r.port.dispatch(cancel_at);
-            ok("cancellation releases any held request and removes the restore timer",
-               calls_are(holding ? "unfocus 43204001" : "") && r.port.wake_in_ms(cancel_at) == -1);
-            r.port.dispatch(40000);
-            ok("a cancelled overlay restore sends no later focus request", calls_are("") && saved() == kWidget);
+    struct Timing {
+        const char *name;
+        int opt_out, release, not_focused, stop, stopped;   /* ms after 12:36:07; opt_out < 0: none */
+    };
+    for (const Timing &t : {Timing{"Dec 15", 132, 152, 152, 153, 174}, Timing{"Dec 11", -1, 495, 509, 511, 534}}) {
+        seed_selection();
+        MemoryRig r;
+        r.now = at(12, 34, 14, 528);
+        const TargetSpec widget = r.offer(kWidget);
+        r.size(kWidget, 4, r.now);
+        r.run(at(12, 34, 15, 557));
+        r.port.on_show(kWidget, r.now);
+        r.run(at(12, 34, 15, 780));
+        r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, r.now);
+        r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, r.now);
+        if (t.opt_out >= 0) {
+            r.run(at(12, 36, 7, t.opt_out));
+            r.port.set_remember(kWidget, false);
         }
+        r.run(at(12, 36, 7, t.release));
+        r.port.on_release(kWidget, r.now);
+        r.run(at(12, 36, 7, t.not_focused));
+        r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, r.now);
+        r.run(at(12, 36, 7, t.stop));
+        r.port.release(widget);
+        r.run(at(12, 36, 7, t.stopped));
+        r.port.on_stop_accepted(kWidget, r.now);
+        r.run(at(12, 36, 17, 0));
+        ok((std::string(t.name) + " power-down: the request disabled, the offer stopped, the pick kept").c_str(),
+           calls_are("focus 43204001; unfocus 43204001; stop 43204001") && saved() == kWidget);
+
+        r.now = at(14, 41, 25, 791);
+        r.offer(kWidget);
+        r.run(at(14, 41, 25, 814));
+        r.size(kWidget, 4, r.now);
+        r.run(at(14, 41, 26, 114));
+        ok((std::string(t.name) + " power-down: the next offer restores the pick").c_str(),
+           calls_are("focus 43204001"));
     }
 }
 
-static void system_overlay_requires_same_layout_safe_area()
+/* Dec 15: in layout 5 the driver switches away; 5 -> 4 restores layout 4's
+ * pick and 4 -> 5 requests nothing until the driver picks it again. */
+static void car_switch_away()
+{
+    seed_selection();
+    WidgetMemory(selection_path).remember(5, kWidget);
+    MemoryRig r;
+    r.now = at(12, 33, 10, 0);
+    r.offer(kWidget);
+    r.size(kWidget, 4, r.now);
+    r.run(at(12, 33, 10, 100));
+    r.port.on_show(kWidget, r.now);
+    r.run(at(12, 33, 34, 626));
+    ok("picked by the driver before the restore: nothing requested", calls_are(""));
+    r.port.on_release(kWidget, r.now);
+    r.size(kWidget, 5, r.now);
+    r.run(at(12, 33, 34, 647));
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, r.now);
+    r.run(at(12, 33, 34, 925));
+    ok("4 -> 5: nothing requested before 300 ms after the layout report", calls_are(""));
+    r.run(at(12, 33, 34, 926));
+    ok("4 -> 5: layout 5's pick requested", calls_are("focus 43204001"));
+    r.run(at(12, 33, 35, 53));
+    r.port.on_ready_requested(kWidget, r.now);
+    r.run(at(12, 33, 35, 759));
+    r.port.on_show(kWidget, r.now);
+    r.run(at(12, 33, 35, 900));
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, r.now);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, r.now);
+    r.run(at(12, 33, 37, 7));
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, r.now);
+    r.run(at(12, 33, 38, 729));
+    r.port.on_release(kWidget, r.now);
+    r.run(at(12, 33, 40, 728));
+    ok("switch-away: the request disabled at the release, the pick kept for 2 s",
+       calls_are("ready 43204001; unfocus 43204001") && saved(5) == kWidget);
+    r.run(at(12, 33, 40, 729));
+    ok("switch-away: layout 5's pick forgotten 2 s after the release, layout 4's kept",
+       saved(5) == 0 && saved(4) == kWidget);
+    r.run(at(12, 33, 47, 378));
+    r.size(kWidget, 4, r.now);
+    r.run(at(12, 33, 47, 678));
+    ok("5 -> 4: layout 4's pick requested 300 ms after the report", calls_are("focus 43204001"));
+    r.run(at(12, 33, 47, 883));
+    r.port.on_ready_requested(kWidget, r.now);
+    r.run(at(12, 33, 48, 299));
+    r.port.on_show(kWidget, r.now);
+    r.run(at(12, 33, 48, 604));
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, r.now);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, r.now);
+    r.run(at(12, 33, 57, 165));
+    r.port.on_release(kWidget, r.now);
+    r.size(kWidget, 5, r.now);
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, r.now);
+    r.run(at(12, 34, 11, 195));
+    ok("4 -> 5: the request disabled, nothing requested for layout 5",
+       calls_are("ready 43204001; unfocus 43204001") && saved(5) == 0);
+    r.port.on_ready_requested(kWidget, r.now);
+    r.run(at(12, 34, 11, 839));
+    r.port.on_show(kWidget, r.now);
+    r.run(at(12, 34, 11, 911));
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, r.now);
+    r.run(at(12, 34, 12, 646));
+    r.port.on_focus_status(kWidget, WidgetFocusStatus::Focused, r.now);
+    r.run(at(12, 34, 20, 0));
+    ok("the driver's pick in layout 5 saved again, layout 4's kept",
+       calls_are("ready 43204001") && saved(5) == kWidget && saved(4) == kWidget);
+}
+
+/* Dec 15's 4 -> 5 timing, with the release before the layout report (as on
+ * the car) and after it. */
+static void car_layout_change_orders()
+{
+    for (const bool release_first : {true, false}) {
+        seed_selection();
+        WidgetMemory(selection_path).remember(5, kWidget);
+        MemoryRig r;
+        r.now = at(12, 33, 47, 78);
+        r.offer(kWidget);
+        r.size(kWidget, 4, r.now);
+        r.run(at(12, 33, 48, 299));
+        r.port.on_show(kWidget, r.now);
+        r.run(at(12, 33, 57, 165));
+        if (release_first)
+            r.port.on_release(kWidget, r.now);
+        r.size(kWidget, 5, r.now);
+        if (!release_first)
+            r.port.on_release(kWidget, r.now);
+        r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, r.now);
+        r.run(at(12, 33, 57, 464));
+        ok(release_first ? "release, then layout report: the request disabled, nothing before 300 ms"
+                         : "layout report, then release: the request disabled, nothing before 300 ms",
+           calls_are("focus 43204001; unfocus 43204001"));
+        r.run(at(12, 33, 57, 465));
+        ok("the new layout's pick requested 300 ms after the change", calls_are("focus 43204001"));
+        r.port.on_show(kWidget, r.now);
+        r.run(at(12, 34, 30, 0));
+        ok("shown with the request held, both layouts' picks kept",
+           calls_are("") && saved(4) == kWidget && saved(5) == kWidget);
+    }
+}
+
+static void request_held_through_hide()
 {
     seed_selection();
     MemoryRig r;
     r.offer(kWidget);
-    r.size(kWidget, 4, 10);
-    r.safe_height(426, 20);
-    r.size(kWidget, 5, 30);
-    r.port.on_show(kWidget, 40);
-    r.port.on_hide(kWidget, 100);
-    r.port.on_release(kWidget, 8100);
-    r.port.dispatch(8400);
-    r.port.dispatch(11400);
-    ok("the first request runs independently of safe-area samples", calls_are("focus 43204001; unfocus 43204001"));
-    r.safe_height(570, 11500);
-    r.port.dispatch(11800);
-    ok("a safe-area sample from the previous layout cannot trigger the fallback",
-       calls_are("") && saved(5) == kWidget && r.port.wake_in_ms(11800) == -1);
+    r.size(kWidget, 4, 0);
+    r.run(300);
+    r.port.on_show(kWidget, r.now);
+    r.run(1000);
+    r.port.on_hide(kWidget, r.now);
+    r.run(9000);
+    r.port.on_show(kWidget, r.now);
+    r.run(20000);
+    ok("hidden and shown again without a release: nothing sent but the first request",
+       calls_are("focus 43204001") && saved() == kWidget);
+    r.port.on_release(kWidget, r.now);
+    r.run(20010);
+    ok("the request was still held: a direct release disables it", calls_are("unfocus 43204001"));
 }
 
-static void remember_toggle_during_system_overlay()
+static void unshown_request_held()
 {
-    for (const bool released : {false, true}) {
+    seed_selection();
+    WidgetMemory(selection_path).remember(5, kOtherWidget);
+    MemoryRig r;
+    r.offer(kWidget);
+    const TargetSpec other = r.offer(kOtherWidget);
+    r.size(kWidget, 4, 0);
+    r.run(600000);
+    ok("a request the cluster does not show stays enabled", calls_are("focus 43204001") &&
+                                                              r.port.wake_in_ms(r.now) == -1);
+    r.size(kWidget, 5, r.now);
+    r.run(600300);
+    ok("a layout change disables it and requests the new layout's pick",
+       calls_are("unfocus 43204001; focus 43204002"));
+    r.run(1200000);
+    r.port.release(other);
+    ok("an offer stop disables it", calls_are("unfocus 43204002; stop 43204002"));
+}
+
+/* The last static-focus pop-up ending restores the pick it interrupted. */
+static void popup_end_restores()
+{
+    enum Case { DirectRelease, HiddenRelease, StillHidden, StopBeforePark, Overlapping, RefusedStop };
+    const char *names[] = {"a direct release during the pop-up", "a hidden release during the pop-up",
+                           "still hidden when it ends", "its stop before the widget is parked",
+                           "overlapping pop-ups", "a refused stop"};
+    for (Case k : {DirectRelease, HiddenRelease, StillHidden, StopBeforePark, Overlapping, RefusedStop}) {
+        const std::string name = names[k];
         seed_selection();
         MemoryRig r;
         r.offer(kWidget);
-        r.size(kWidget, 4, 10);
-        r.safe_height(426, 10);
-        r.port.on_show(kWidget, 20);
-        r.port.on_hide(kWidget, 100);
-        if (released)
-            r.port.on_release(kWidget, 8100);
-        r.port.set_remember(kWidget, false);
-        r.port.set_remember(kWidget, true);
-        r.port.dispatch(8200);
-        r.port.dispatch(8500);
-        ok(released ? "re-enabling memory does not rearm a cancelled overlay request"
-                    : "re-enabling memory while hidden still waits for release",
-           calls_are("") && r.port.wake_in_ms(8500) == -1);
-        if (!released)
-            r.port.on_release(kWidget, 8600);
-        r.safe_height(570, 8700);
-        r.port.dispatch(8900);
-        ok(released ? "safe expansion cannot replace a cancelled first attempt"
-                    : "early safe expansion does not postpone the release timer",
-           calls_are(released ? "" : "focus 43204001"));
-        r.port.dispatch(9000);
-        ok("the expansion adds no second request", calls_are(""));
+        r.size(kWidget, 4, 0);
+        r.run(300);
+        r.port.on_show(kWidget, r.now);
+        r.run(1000);
+        r.wire.refuse_stop = k == RefusedStop;
+        const TargetSpec popup = popup_spec(kPopUp), popup2 = popup_spec(kPopUp2);
+        r.port.request(popup);
+        r.run(1100);
+        ok((name + ": the pop-up offered, the held request disabled").c_str(),
+           calls_are("focus 43204001; offer 43204003 in 43100301; unfocus 43204001"));
+        if (k != DirectRelease && k != StopBeforePark)
+            r.port.on_hide(kWidget, r.now);
+        r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, r.now);
+        if (k == Overlapping)
+            r.port.request(popup2);
+        r.run(1200);
+        if (k == DirectRelease || k == HiddenRelease)
+            r.port.on_release(kWidget, r.now);
+        r.run(2000);
+        r.port.release(popup);
+        if (k != RefusedStop)
+            r.port.on_stop_accepted(kPopUp, r.now);
+        int64_t from = 2000;
+        if (k == Overlapping) {
+            r.run(3000);
+            ok((name + ": nothing requested before the last one ends").c_str(),
+               calls_are("offer 43204004 in 43100301; stop 43204003"));
+            r.port.release(popup2);
+            r.port.on_stop_accepted(kPopUp2, r.now);
+            from = 3000;
+        } else if (k == StopBeforePark) {
+            r.run(3000);
+            r.port.on_release(kWidget, r.now);
+            from = 3000;
+        }
+        r.run(from + 299);
+        ok((name + ": nothing requested before 300 ms").c_str(),
+           calls_are(k == Overlapping ? "stop 43204004" : "stop 43204003"));
+        r.run(from + 300);
+        ok((name + ": the pick requested 300 ms after it").c_str(),
+           calls_are("focus 43204001") && saved() == kWidget);
     }
 }
 
-static void manual_deselect_during_safe_expand()
+/* The driver switched away just before a pop-up: the forget stands. */
+static void pending_forget_survives_popup()
+{
+    for (const int64_t end : {2000, 4000}) {
+        seed_selection();
+        MemoryRig r;
+        r.offer(kWidget);
+        r.size(kWidget, 4, 0);
+        r.run(300);
+        r.port.on_show(kWidget, r.now);
+        r.run(1000);
+        r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, r.now);
+        r.run(1100);
+        const TargetSpec popup = popup_spec(kPopUp);
+        r.port.request(popup);
+        r.run(1500);
+        r.port.on_release(kWidget, r.now);
+        auto pop_up_ends = [&](int64_t when) {
+            if (when != end)
+                return;
+            r.run(end);
+            r.port.release(popup);
+            r.port.on_stop_accepted(kPopUp, r.now);
+        };
+        pop_up_ends(2000);
+        r.run(3499);
+        ok("a pop-up keeps a pending forget", saved() == kWidget);
+        r.run(3500);
+        ok("the pick forgotten 2 s after the release", saved() == 0);
+        pop_up_ends(4000);
+        r.run(10000);
+        ok(end < 3500 ? "a pop-up ending while the forget is pending requests nothing"
+                      : "a pop-up ending after the forget requests nothing",
+           calls_are("focus 43204001; offer 43204003 in 43100301; unfocus 43204001; stop 43204003"));
+    }
+}
+
+static void refused_enable_not_retried()
 {
     seed_selection();
+    WidgetMemory(selection_path).remember(5, kWidget);
     MemoryRig r;
     r.offer(kWidget);
-    r.size(kWidget, 4, 10);
-    r.safe_height(570, 10);
-    r.port.dispatch(310);
-    r.port.on_show(kWidget, 320);
-    r.port.on_focus_status(kWidget, WidgetFocusStatus::NotFocused, 325);
-    r.safe_height(426, 329);
-    r.port.on_release(kWidget, 330);
-    r.port.dispatch(330);
-    r.safe_height(570, 335);
-    r.port.dispatch(335);
-    ok("safe expansion after a deselection release leaves the clear timer armed",
-       calls_are("focus 43204001; unfocus 43204001") && r.port.wake_in_ms(335) == 1995);
-    r.safe_height(426, 350);
-    r.safe_height(570, 360);
-    r.port.dispatch(360);
-    r.port.dispatch(660);
-    r.port.dispatch(2329);
-    ok("safe expansion cannot restore a deselected widget during the debounce",
-       calls_are("") && saved() == kWidget);
-    r.port.dispatch(2330);
-    r.port.dispatch(30000);
-    ok("2 s of NotFocused clears the selection and sends no more focus requests",
-       calls_are("") && saved() == 0);
+    r.wire.refuse_focus = true;
+    r.size(kWidget, 4, 0);
+    r.run(60000);
+    ok("a refused request is not retried", calls_are("focus 43204001") && r.port.wake_in_ms(r.now) == -1);
+    r.wire.refuse_focus = false;
+    r.size(kWidget, 5, r.now);
+    r.run(60300);
+    ok("the next trigger requests again", calls_are("focus 43204001"));
 }
 
 int main()
@@ -1783,13 +1608,7 @@ int main()
     cancel_clear();
     layer_hide_during_deselect();
     temporary_hide_returns();
-    hide_then_release_at_shutdown();
-    hide_then_release_without_shutdown();
-    hidden_release_after_focus_change();
-    static_popup_during_hide();
-    hide_before_first_layout();
     shown_not_focused_then_release_clears_selection();
-    shutdown_release_then_not_focused_keeps_selection();
     static_focus();
     clear_selection();
     clear_requires_show_in_current_layout();
@@ -1801,21 +1620,17 @@ int main()
     opt_in_before_saved_widget_parks();
     first_layout_consumes_restore();
     restore_waits_for_release();
-    bounded_focus();
-    show_after_refused_timeout_release();
-    delayed_wake_restore();
-    restore_window_expires();
-    release_before_first_show();
-    safe_area_restore();
-    unseen_restore_requires_same_layout_safe_area();
-    restore_after_system_overlay();
+    release_retries();
     overlay_restore_waits_for_unfocus();
-    overlay_safe_expansion_fallback(false);
-    overlay_safe_expansion_fallback(true);
-    cancel_system_overlay_restore();
-    system_overlay_requires_same_layout_safe_area();
-    remember_toggle_during_system_overlay();
-    manual_deselect_during_safe_expand();
+    car_wake_and_system_overlays();
+    car_power_down();
+    car_switch_away();
+    car_layout_change_orders();
+    request_held_through_hide();
+    unshown_request_held();
+    popup_end_restores();
+    pending_forget_survives_popup();
+    refused_enable_not_retried();
     unlink(selection_path.c_str());
     rmdir(dir);
     std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);

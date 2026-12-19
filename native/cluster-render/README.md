@@ -646,29 +646,20 @@ on it is refused).
 - **Remember a widget.** Set `remember` to 1 on a layer of a dynamic widget
   with `_focus = 0`. The default is 0. A visible layer that is ready or
   prewarmed opts its target in, and `set` can change this while it is offered.
-  The service saves the last selected widget for each layout in
-  `/var/opt/cluster-render/state/widget-selection`. Showing a dynamic widget
-  with no layer opted in clears that layout's selection. After a widget
-  reports the layout, the service can request focus for its parked selection
-  after a 300 ms delay.
-  Each request waits up to 3 s for the cluster to show the widget. If it
-  has yet to appear in this layout, the service waits 2 s after releasing
-  focus before retrying within the 20 s restore window. If the safe area
-  expands while the selection is still parked and unseen, the service can
-  retry after 300 ms, even after the window closes, up to three times.
-  While the widget is shown, the service keeps the request enabled until the
-  cluster hides or releases it, its last layer opts out, the layout changes,
-  another widget shows, or a static-focus pop-up takes precedence.
-  On `contentHide`, the service releases focus immediately and keeps the
-  selection. If the cluster then sends `contentRelease`, the service
-  requests focus once after 300 ms, even if the safe area never changes.
-  If the request fails or the widget stays hidden for the full 3 s,
-  a later safe-area expansion in the same layout can trigger one final
-  request after 300 ms. Neither request starts a retry loop.
-  A direct `contentRelease` of an opted-in widget shown in the current
-  layout starts the clear timer only if the cluster reported `NotFocused`
-  while the widget was shown and that status still holds. The selection for
-  that layout clears after 2 s of continuous `NotFocused` following release.
+  The service saves the last widget shown in each layout in
+  `/var/opt/cluster-render/state/widget-selection`; showing a dynamic widget
+  with no layer opted in clears that layout's entry. It asks the cluster for
+  the saved widget 300 ms after the first layout report of a new offer (start
+  or wake), a layout change, a release of the widget while a system overlay
+  hid it, the end of a static-focus pop-up that interrupted it, or the layer
+  opting in while the widget is parked. The request stays, the widget hidden
+  or not, until the cluster releases the shown widget, the layout changes,
+  another widget shows, the layer opts out, the offer stops or a static-focus
+  pop-up is offered. A refused request waits for the next of the moments
+  that ask for the widget. When the cluster reports `NotFocused` while the
+  widget is shown and then releases it, the driver picked another widget:
+  2 s later, unless it is focused again or the layout changes, that layout's
+  entry is cleared, at once if the offer ends or the layer opts out first.
 - **Your own widget.** A target is its keys: `id8_<name>_<field>` for any
   name of lowercase letters and digits, with the fields `category`,
   `content`, `scene_id`, `size`, `linger_ms`, `description`, `order`,

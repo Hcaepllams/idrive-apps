@@ -12,7 +12,7 @@ namespace crs {
 
 /* The file calls used when saving; host tests swap them. */
 struct WidgetFileCalls {
-    int (*make_temp)(char *path);
+    int (*open_file)(const char *path, int flags, mode_t mode);
     ssize_t (*write_file)(int fd, const void *buf, size_t n);
     int (*close_file)(int fd);
     int (*rename_file)(const char *from, const char *to);
